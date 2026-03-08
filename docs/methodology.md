@@ -25,11 +25,11 @@ Our initial tests mapped raw $3072$-dimensional flattened image vectors into sta
 
 As introduced logically in the *Machine Learning with Kernel Methods* course slides (by A. Rudi, M. Arbel, J. Mairal, J.P. Vert), global distances ruin localized invariance.
 
-**Upcoming Branch Architecture (Patch Kernel):**
+**Implemented Architecture (Patch Kernel):**
 Instead of comparing full 3,072-dim vectors:
 
-1. We will reshape the flat arrays back to 2D image geometries ($32 \\times 32 \\times 3$).
+1. We reshape the flat arrays back to 2D image geometries ($32 \\times 32 \\times 3$).
 1. Extract overlapping patches / N-grams (e.g., $3 \\times 3$ zones).
-1. The Gram Matrix $K(x,x')$ will become the aggregation (sum) of the local dot-products between all patches of $x$ against $x'$, effectively introducing *translation invariance* (similar to Convolutional Neural Networks) into the Reproducing Kernel Hilbert Space (RKHS).
+1. The Gram Matrix $K(x,x')$ becomes the aggregation (sum) of the local dot-products between all patches of $x$ against $x'$, effectively introducing *translation invariance* (similar to Convolutional Neural Networks) into the Reproducing Kernel Hilbert Space (RKHS).
 
-*This will systematically circumvent the dimensional spatial collapse while avoiding external CNN library usage.*
+*This systematically circumvents the dimensional spatial collapse while avoiding external CNN library usage.*

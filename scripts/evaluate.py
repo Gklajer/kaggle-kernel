@@ -1,17 +1,27 @@
 import argparse
-import sys
-import yaml
 import pathlib
+import sys
+from typing import Any, Callable, Dict, List
+
 import numpy as np
 import pandas as pd
-from typing import Callable, Dict, Any, List
+import yaml
 
 from kernel_methods.classifiers import KernelRidgeClassifier
-from kernel_methods.kernels import linear_kernel, rbf_kernel
+from kernel_methods.kernels import (
+    linear_kernel,
+    patch_matching_rbf_kernel,
+    patch_polynomial_kernel,
+    patch_rbf_kernel,
+    rbf_kernel,
+)
 
 KERNEL_MAP = {
     "linear_kernel": linear_kernel,
     "rbf_kernel": rbf_kernel,
+    "patch_rbf_kernel": patch_rbf_kernel,
+    "patch_polynomial_kernel": patch_polynomial_kernel,
+    "patch_matching_rbf_kernel": patch_matching_rbf_kernel,
 }
 
 
