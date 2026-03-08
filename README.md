@@ -57,6 +57,23 @@ Ensure robust coverage. To run the full suite:
 uv run pytest --cov=kernel_methods tests/
 ```
 
+## Running Experiments
+
+To iteratively solve and evaluate specific kernels locally without burning Kaggle submissions, use the `evaluate.py` script. Experiments are configured as separate `.yaml` files in the `configs/experiments/` directory.
+
+To evaluate one or multiple specific experiments, you can either:
+
+```bash
+# Evaluate the default experiment (linear)
+make evaluate
+
+# Evaluate multiple specific experiments by name
+make evaluate EXPS="linear rbf"
+
+# Or natively via python
+uv run python scripts/evaluate.py --experiments linear rbf
+```
+
 ## Citation
 
 ```bibtex
@@ -67,4 +84,21 @@ uv run pytest --cov=kernel_methods tests/
     howpublished = {\url{https://kaggle.com/competitions/data-challenge-kernel-methods-2025-2026}},
     note = {Kaggle}
 }
+```
+
+## Running Experiments
+
+To iteratively solve and evaluate the specific kernels, you can use the evaluation script with separate `.yaml` configuration files located in `configs/experiments/`.
+
+To evaluate the default (linear) or specific experiments, use:
+
+```bash
+# Evaluate the default experiment (linear)
+make evaluate
+
+# Evaluate multiple specific experiments by name
+make evaluate EXPS="linear rbf"
+
+# Or directly through Python
+uv run python scripts/evaluate.py --experiments linear rbf
 ```

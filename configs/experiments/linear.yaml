@@ -1,0 +1,4 @@
+name: "Linear Kernel Ridge"
+kernel_func: "linear_kernel"
+kwargs:
+  lambda_reg: 0.1

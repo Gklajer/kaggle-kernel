@@ -1,0 +1,5 @@
+name: "RBF Kernel Ridge"
+kernel_func: "rbf_kernel"
+kwargs:
+  lambda_reg: 0.1
+  sigma: 25.0

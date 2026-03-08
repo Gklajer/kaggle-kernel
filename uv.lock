@@ -500,6 +500,7 @@ dependencies = [
     { name = "kaggle" },
     { name = "numpy" },
     { name = "pandas" },
+    { name = "pyyaml" },
     { name = "scipy" },
 ]
 
@@ -523,6 +524,7 @@ requires-dist = [
     { name = "kaggle", specifier = ">=2.0.0" },
     { name = "numpy", specifier = ">=2.4.2" },
     { name = "pandas", specifier = ">=3.0.1" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "scipy", specifier = ">=1.17.1" },
 ]
 

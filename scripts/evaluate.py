@@ -1,59 +1,168 @@
-"""Local cross-validation framework to test kernel algorithms without burning Kaggle submissions."""
-
+import argparse
+import sys
+import yaml
+import pathlib
 import numpy as np
 import pandas as pd
+from typing import Callable, Dict, Any, List
 
 from kernel_methods.classifiers import KernelRidgeClassifier
 from kernel_methods.kernels import linear_kernel, rbf_kernel
 
+KERNEL_MAP = {
+    "linear_kernel": linear_kernel,
+    "rbf_kernel": rbf_kernel,
+}
 
-def evaluate_model() -> None:
-    print("Loading local cross-validation data...")
-    # Read the data natively for validation without touching Xte.csv completely
-    Xtr = np.array(
-        pd.read_csv("data/Xtr.csv", header=None, sep=",", usecols=range(3072))
+
+class ExperimentRunner:
+    """Class-based runner to manage and execute modular kernel experiments seamlessly."""
+
+    def __init__(
+        self,
+        data_path_X: str,
+        data_path_Y: str,
+        split_ratio: float = 0.8,
+        seed: int = 42,
+    ):
+        self.data_path_X = data_path_X
+        self.data_path_Y = data_path_Y
+        self.split_ratio = split_ratio
+        self.seed = seed
+        self.X_train = None
+        self.X_val = None
+        self.y_train = None
+        self.y_val = None
+        self.results = {}
+
+    def load_and_split_data(self) -> None:
+        """Loads dataset and performs deterministic split."""
+        print("Loading local cross-validation data...")
+        Xtr = np.array(
+            pd.read_csv(self.data_path_X, header=None, sep=",", usecols=range(3072))
+        )
+        Ytr = np.array(pd.read_csv(self.data_path_Y, sep=",", usecols=[1])).squeeze()
+        n_samples = Xtr.shape[0]
+        np.random.seed(self.seed)
+        indices = np.random.permutation(n_samples)
+        split_idx = int(n_samples * self.split_ratio)
+        train_idx, val_idx = indices[:split_idx], indices[split_idx:]
+
+        self.X_train, self.y_train = Xtr[train_idx] / 255.0, Ytr[train_idx]
+        self.X_val, self.y_val = Xtr[val_idx] / 255.0, Ytr[val_idx]
+        print(
+            f"Data Split -> Train: {self.X_train.shape}, Validation: {self.X_val.shape}"
+        )
+
+    def run_experiment(
+        self, name: str, kernel_func: Callable, kwargs: Dict[str, Any]
+    ) -> float:
+        """Runs a single experiment with the specified kernel and hyperparameters."""
+        print(f"\n--- Running Experiment: {name} ---")
+        clf = KernelRidgeClassifier(kernel_func=kernel_func, **kwargs)
+
+        print("1. Fitting...")
+        clf.fit(self.X_train, self.y_train)
+
+        print("2. Predicting...")
+        preds = clf.predict(self.X_val)
+        acc = np.mean(preds == self.y_val)
+        print(f"{name} Local Validation Accuracy: {acc:.4f}")
+
+        self.results[name] = acc
+        return acc
+
+    def run_all(self, experiments: List[Dict[str, Any]]) -> None:
+        """Executes a list of experiments sequentially."""
+        if self.X_train is None:
+            self.load_and_split_data()
+
+        for exp in experiments:
+            k_name = exp.get("kernel_func")
+            if k_name not in KERNEL_MAP:
+                print(
+                    f"Skipping {exp.get('name')}: kernel '{k_name}' not found on main branch."
+                )
+                continue
+
+            self.run_experiment(
+                name=exp["name"],
+                kernel_func=KERNEL_MAP[k_name],
+                kwargs=exp.get("kwargs", {}),
+            )
+
+        print("\n=== Final Results Summary ===")
+        # Sort by accuracy descending
+        for name, acc in sorted(self.results.items(), key=lambda x: x[1], reverse=True):
+            print(f"{name:<30}: {acc:.4f}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Evaluate Kernel Algorithms via CLI")
+    parser.add_argument(
+        "--data-x",
+        type=str,
+        default="data/Xtr.csv",
+        help="Path to training features (X)",
     )
-    Ytr = np.array(pd.read_csv("data/Ytr.csv", sep=",", usecols=[1])).squeeze()
+    parser.add_argument(
+        "--data-y", type=str, default="data/Ytr.csv", help="Path to training labels (Y)"
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="configs/experiments/",
+        help="Path to YAML configs file or directory",
+    )
+    parser.add_argument(
+        "--experiments",
+        nargs="+",
+        type=str,
+        help="List of specific experiment config filenames to run (e.g. 'linear.yaml rbf.yaml'). If omitted, defaults to evaluating linear.yaml.",
+    )
 
-    n_samples = Xtr.shape[0]
+    args = parser.parse_args()
 
-    # Deterministic local split (80% Train, 20% Val)
-    np.random.seed(42)
-    indices = np.random.permutation(n_samples)
-    split_idx = int(n_samples * 0.8)
+    config_dir = pathlib.Path(args.config)
+    experiments = []
 
-    train_idx, val_idx = indices[:split_idx], indices[split_idx:]
-    X_train, y_train = Xtr[train_idx], Ytr[train_idx]
-    X_val, y_val = Xtr[val_idx], Ytr[val_idx]
+    if config_dir.is_file():
+        files = [config_dir]
+    else:
+        files = []
+        if args.experiments:
+            for exp_name in args.experiments:
+                if not exp_name.endswith(".yaml") and not exp_name.endswith(".yml"):
+                    exp_name += ".yaml"
+                files.append(config_dir / exp_name)
+        else:
+            available = list(config_dir.glob("*.yaml")) + list(config_dir.glob("*.yml"))
+            if available:
+                linear_default = config_dir / "linear.yaml"
+                files = (
+                    [linear_default] if linear_default in available else [available[0]]
+                )
+                print(
+                    f"No explicit --experiments specified. Defaulting to a single experiment: {files[0].name}"
+                )
 
-    print(f"Data Split -> Train: {X_train.shape}, Validation: {X_val.shape}")
+    for file_path in sorted(files):
+        if not file_path.exists():
+            print(f"Experiment config {file_path} not found.")
+            continue
+        with open(file_path, "r") as f:
+            exp = yaml.safe_load(f)
+            if exp:
+                experiments.append(exp)
 
-    # ===== EXPERIMENT 1: LINEAR KERNEL RIDGE =====
-    print("\n--- Running Baseline: Linear Kernel Ridge ---")
-    # Features need scaling for image data inherently (0-255 bound to 0-1 or standardize)
-    # Applying simple division by 255 to restrict dot product bounding issues
-    X_train_scaled = X_train / 255.0
-    X_val_scaled = X_val / 255.0
+    if not experiments:
+        print(f"No experiments found in {args.config}")
+        sys.exit(1)
 
-    clf_linear = KernelRidgeClassifier(kernel_func=linear_kernel, lambda_reg=0.1)
+    runner = ExperimentRunner(data_path_X=args.data_x, data_path_Y=args.data_y)
 
-    print("1. Fitting...")
-    clf_linear.fit(X_train_scaled, y_train)
-
-    print("2. Predicting...")
-    preds = clf_linear.predict(X_val_scaled)
-    acc = np.mean(preds == y_val)
-    print(f"Local Validation Accuracy: {acc:.4f}")
-
-    print("\n--- Running Experiment: RBF Kernel Ridge ---")
-    clf_rbf = KernelRidgeClassifier(kernel_func=rbf_kernel, lambda_reg=0.1, sigma=25.0)
-    print("1. Fitting...")
-    clf_rbf.fit(X_train_scaled, y_train)
-    print("2. Predicting...")
-    preds_rbf = clf_rbf.predict(X_val_scaled)
-    acc_rbf = np.mean(preds_rbf == y_val)
-    print(f"RBF Local Validation Accuracy: {acc_rbf:.4f}")
+    runner.run_all(experiments)
 
 
 if __name__ == "__main__":
-    evaluate_model()
+    main()

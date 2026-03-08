@@ -1,4 +1,4 @@
-.PHONY: setup check test run all
+.PHONY: setup check test run evaluate all
 
 # Install dependencies and setup Git hooks
 setup:
@@ -17,6 +17,10 @@ test:
 # Execute the core start pipeline (dry-run/testing bounds)
 run:
 	uv run start
+
+# Evaluate a specific configuration experiment (e.g., make evaluate EXPS="linear rbf")
+evaluate:
+	uv run python scripts/evaluate.py --experiments $(if $(EXPS),$(EXPS),linear)
 
 # Perform global verification of the workspace
 all: setup check test
