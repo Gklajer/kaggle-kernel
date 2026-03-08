@@ -16,7 +16,7 @@ test:
 
 # Execute the core start pipeline (dry-run/testing bounds)
 run:
-	uv run python start.py
+	uv run start
 
 # Perform global verification of the workspace
 all: setup check test

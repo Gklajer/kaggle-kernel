@@ -40,7 +40,7 @@ The script generates the exact submission formatting with headers `Id` (1 to 200
 To train the classification algorithm and produce `Yte.csv`, run the start script:
 
 ```bash
-uv run python start.py
+uv run start
 ```
 
 To submit the generated solution directly to Kaggle via the CLI:
