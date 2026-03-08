@@ -1,0 +1,22 @@
+.PHONY: setup check test run all
+
+# Install dependencies and setup Git hooks
+setup:
+	uv sync
+	uv run pre-commit install
+
+# Run static analysis and formatting
+check:
+	uv run pre-commit run --all-files
+	uv run ruff check .
+
+# Run the test suite
+test:
+	uv run pytest --cov=kernel_methods tests/
+
+# Execute the core start pipeline (dry-run/testing bounds)
+run:
+	uv run python start.py
+
+# Perform global verification of the workspace
+all: setup check test
