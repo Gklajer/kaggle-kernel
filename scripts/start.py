@@ -1,47 +1,51 @@
-"""
-Main script for Kaggle Challenge submission generation.
-Must reproduce your submission and save it in Yte.csv.
-"""
-
 import os
 
-import numpy as np
 import pandas as pd
+import yaml
+
+from kernel_methods.classifiers import KernelRidgeClassifier
+from kernel_methods.data import load_features, load_labels
+from kernel_methods.kernels import patch_polynomial_kernel
 
 
-# Update logic to reflect the final evaluation script requirement.
 def main() -> None:
     """Run preprocessing, training, classification, and output format writing."""
     print("Loading datasets...")
-    # NOTE: You must place the .csv files in the 'data' directory or symlink them.
     Xtr_path = os.path.join("data", "Xtr.csv")
     Ytr_path = os.path.join("data", "Ytr.csv")
     Xte_path = os.path.join("data", "Xte.csv")
 
     try:
-        # Limit to 3072 dims according to the readme specifications
-        _Xtr = np.array(
-            pd.read_csv(Xtr_path, header=None, sep=",", usecols=range(3072))
-        )
-        Xte = np.array(pd.read_csv(Xte_path, header=None, sep=",", usecols=range(3072)))
-        _Ytr = np.array(pd.read_csv(Ytr_path, sep=",", usecols=[1])).squeeze()
+        Xtr = load_features(Xtr_path)
+        Xte = load_features(Xte_path)
+        Ytr = load_labels(Ytr_path)
         print("Data loaded successfully.")
     except FileNotFoundError as e:
         print(f"Error loading files: {str(e)}")
         print("Ensure Xtr.csv, Xte.csv, and Ytr.csv exist inside the 'data' folder.")
         return
 
-    # TODO: Define and initialize your algorithm/classifier.
-    # classifier = KernelClassifier(...)
+    # Remove artificial scaling since the arrays match Kaggle's CSV formats
+    # Xtr = Xtr
+    # Xte = Xte
 
-    # print("Training classifier...")
-    # classifier.fit(Xtr, Ytr)
+    # Load kwargs for best performing model
+    config_path = "configs/experiments/patch_polynomial.yaml"
+    print(f"Loading config from {config_path}")
+    with open(config_path, "r") as f:
+        config = yaml.safe_load(f)
 
-    # print("Predicting...")
-    # Yte = classifier.predict(Xte)
+    # Initialize classifier
+    kwargs = config.get("kwargs", {})
 
-    # DUMMY implementation for initial testing purposes predicting only '0'
-    Yte = np.zeros(Xte.shape[0], dtype=int)
+    print("Initializing KernelRidgeClassifier with patch_polynomial_kernel")
+    classifier = KernelRidgeClassifier(kernel_func=patch_polynomial_kernel, **kwargs)
+
+    print(f"Training classifier with config: {kwargs}")
+    classifier.fit(Xtr, Ytr)
+
+    print("Predicting on Xte...")
+    Yte = classifier.predict(Xte)
 
     # Output generation matching Yte prediction constraint format
     results_dict = {"Prediction": Yte}

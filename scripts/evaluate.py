@@ -4,10 +4,10 @@ import sys
 from typing import Any, Callable, Dict, List
 
 import numpy as np
-import pandas as pd
 import yaml
 
 from kernel_methods.classifiers import KernelRidgeClassifier
+from kernel_methods.data import load_features, load_labels
 from kernel_methods.kernels import (
     linear_kernel,
     patch_matching_rbf_kernel,
@@ -48,18 +48,16 @@ class ExperimentRunner:
     def load_and_split_data(self) -> None:
         """Loads dataset and performs deterministic split."""
         print("Loading local cross-validation data...")
-        Xtr = np.array(
-            pd.read_csv(self.data_path_X, header=None, sep=",", usecols=range(3072))
-        )
-        Ytr = np.array(pd.read_csv(self.data_path_Y, sep=",", usecols=[1])).squeeze()
+        Xtr = load_features(self.data_path_X)
+        Ytr = load_labels(self.data_path_Y)
         n_samples = Xtr.shape[0]
         np.random.seed(self.seed)
         indices = np.random.permutation(n_samples)
         split_idx = int(n_samples * self.split_ratio)
         train_idx, val_idx = indices[:split_idx], indices[split_idx:]
 
-        self.X_train, self.y_train = Xtr[train_idx] / 255.0, Ytr[train_idx]
-        self.X_val, self.y_val = Xtr[val_idx] / 255.0, Ytr[val_idx]
+        self.X_train, self.y_train = Xtr[train_idx], Ytr[train_idx]
+        self.X_val, self.y_val = Xtr[val_idx], Ytr[val_idx]
         print(
             f"Data Split -> Train: {self.X_train.shape}, Validation: {self.X_val.shape}"
         )
