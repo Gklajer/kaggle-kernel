@@ -50,7 +50,7 @@ def main() -> None:
     dataframe = pd.DataFrame(results_dict)
     dataframe.index += 1  # 1-indexed Id rule
 
-    out_file = "Yte.csv"
+    out_file = os.path.join("data", "Yte.csv")
     dataframe.to_csv(out_file, index_label="Id")
     print(f"Prediction file exported locally to {out_file}")
 
