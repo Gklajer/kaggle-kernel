@@ -1,8 +1,9 @@
 """Mathematical Kernel Functions mapping inputs to high-dimensional dot-products."""
 
-from typing import Callable
+from typing import Callable, Optional
 
 import numpy as np
+import scipy.linalg
 
 
 def linear_kernel(X1: np.ndarray, X2: np.ndarray) -> np.ndarray:
@@ -592,3 +593,523 @@ def make_combined_kernel(
         return combined_kernel(X1, X2, kernel_funcs, weights, kernel_kwargs)
 
     return _kernel
+
+
+# ---------------------------------------------------------------------------
+# Convolutional Kernel Network (CKN)
+# ---------------------------------------------------------------------------
+
+
+def _gaussian_kernel_matrix(X1: np.ndarray, X2: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian kernel between row-sets X1 (n,d) and X2 (m,d)."""
+    sq = np.sum(X1**2, axis=1, keepdims=True) + np.sum(X2**2, axis=1) - 2.0 * X1 @ X2.T
+    np.maximum(sq, 0.0, out=sq)
+    return np.exp(-sq / (2.0 * sigma**2))
+
+
+def _nystrom_fit(
+    patches: np.ndarray,
+    n_components: int,
+    sigma: float,
+    seed: int = 0,
+) -> tuple:
+    """Fit Nyström anchors from a pool of patches.
+
+    Args:
+        patches: (P, D) matrix of patch vectors
+        n_components: number of anchor points to sample
+        sigma: bandwidth for the Gaussian kernel
+        seed: random seed for reproducibility
+
+    Returns:
+        (anchors, W_half_inv) where anchors is (n_components, D) and
+        W_half_inv is (n_components, n_components), the inverse square root
+        of the anchor-anchor kernel matrix.
+    """
+    rng = np.random.RandomState(seed)
+    n = patches.shape[0]
+    idx = rng.choice(n, size=min(n_components, n), replace=False)
+    anchors = patches[idx].copy()
+
+    K_zz = _gaussian_kernel_matrix(anchors, anchors, sigma)
+    K_zz += 1e-6 * np.eye(K_zz.shape[0])
+
+    eigvals, eigvecs = scipy.linalg.eigh(K_zz)
+    eigvals = np.maximum(eigvals, 1e-10)
+    W_half_inv = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
+
+    return anchors, W_half_inv
+
+
+def _nystrom_transform(
+    patches: np.ndarray,
+    anchors: np.ndarray,
+    W_half_inv: np.ndarray,
+    sigma: float,
+    batch_size: int = 10000,
+) -> np.ndarray:
+    """Project patches onto the Nyström feature space in mini-batches.
+
+    Args:
+        patches: (P, D) input patch vectors
+        anchors: (n_components, D) anchor points
+        W_half_inv: (n_components, n_components)
+        sigma: Gaussian bandwidth
+        batch_size: Max patches processed at once to cap memory usage
+
+    Returns:
+        Projected features of shape (P, n_components)
+    """
+    P = patches.shape[0]
+    n_comp = W_half_inv.shape[1]
+    out = np.empty((P, n_comp), dtype=patches.dtype)
+    for start in range(0, P, batch_size):
+        end = min(start + batch_size, P)
+        K_xz = _gaussian_kernel_matrix(patches[start:end], anchors, sigma)
+        out[start:end] = K_xz @ W_half_inv
+    return out
+
+
+def _extract_patches_2d(
+    feature_maps: np.ndarray,
+    patch_size: int,
+    stride: int,
+) -> tuple:
+    """Extract patches from a batch of 2D feature maps.
+
+    Args:
+        feature_maps: (N, C, H, W)
+        patch_size: spatial size of the patch
+        stride: step between patches
+
+    Returns:
+        (patches, info) where patches is (N, n_patches, C*pH*pW) and
+        info = (out_h, out_w)
+    """
+    N, C, H, W = feature_maps.shape
+    out_h = (H - patch_size) // stride + 1
+    out_w = (W - patch_size) // stride + 1
+
+    shape = (N, out_h, out_w, C, patch_size, patch_size)
+    strides_arr = (
+        feature_maps.strides[0],
+        feature_maps.strides[2] * stride,
+        feature_maps.strides[3] * stride,
+        feature_maps.strides[1],
+        feature_maps.strides[2],
+        feature_maps.strides[3],
+    )
+    patches = np.lib.stride_tricks.as_strided(
+        feature_maps, shape=shape, strides=strides_arr
+    )
+    patches = patches.reshape(N, out_h * out_w, C * patch_size * patch_size)
+    return patches, (out_h, out_w)
+
+
+def _spatial_pool(
+    feature_maps: np.ndarray,
+    pool_size: int,
+) -> np.ndarray:
+    """Average pooling on 2D feature maps.
+
+    Args:
+        feature_maps: (N, C, H, W)
+        pool_size: pooling window size
+
+    Returns:
+        Pooled maps of shape (N, C, H//pool_size, W//pool_size)
+    """
+    N, C, H, W = feature_maps.shape
+    pH = H // pool_size
+    pW = W // pool_size
+    # Trim to exact multiple
+    trimmed = feature_maps[:, :, : pH * pool_size, : pW * pool_size]
+    return trimmed.reshape(N, C, pH, pool_size, pW, pool_size).mean(axis=(3, 5))
+
+
+class CKNFeatureExtractor:
+    """Two-layer Convolutional Kernel Network feature extractor.
+
+    Layer 1: extract small patches from input images, project through Nyström
+             approximation with Gaussian kernel, reshape to spatial maps, pool.
+    Layer 2: extract patches from Layer 1 maps, project through second Nyström,
+             global average pool to produce final feature vectors.
+    """
+
+    def __init__(
+        self,
+        image_shape: tuple = (3, 32, 32),
+        # Layer 1
+        patch_size_1: int = 3,
+        stride_1: int = 2,
+        n_components_1: int = 128,
+        sigma_1: float = 0.6,
+        pool_size_1: int = 2,
+        # Layer 2
+        patch_size_2: int = 3,
+        stride_2: int = 2,
+        n_components_2: int = 256,
+        sigma_2: float = 0.6,
+        pool_size_2: int = 2,
+        # Misc
+        n_patches_fit: int = 50000,
+        batch_size: int = 10000,
+        seed: int = 42,
+    ):
+        self.image_shape = image_shape
+        self.patch_size_1 = patch_size_1
+        self.stride_1 = stride_1
+        self.n_components_1 = n_components_1
+        self.sigma_1 = sigma_1
+        self.pool_size_1 = pool_size_1
+
+        self.patch_size_2 = patch_size_2
+        self.stride_2 = stride_2
+        self.n_components_2 = n_components_2
+        self.sigma_2 = sigma_2
+        self.pool_size_2 = pool_size_2
+
+        self.n_patches_fit = n_patches_fit
+        self.batch_size = batch_size
+        self.seed = seed
+
+        # Fitted parameters
+        self._anchors_1: Optional[np.ndarray] = None
+        self._W_half_inv_1: Optional[np.ndarray] = None
+        self._anchors_2: Optional[np.ndarray] = None
+        self._W_half_inv_2: Optional[np.ndarray] = None
+
+    def _normalize_patches(self, patches: np.ndarray) -> np.ndarray:
+        """L2-normalize each patch vector. Prevents scale dominance."""
+        norms = np.linalg.norm(patches, axis=-1, keepdims=True)
+        norms = np.maximum(norms, 1e-8)
+        return patches / norms
+
+    def fit(self, X: np.ndarray) -> "CKNFeatureExtractor":
+        """Fit the Nyström anchors for both layers on training data.
+
+        Subsamples patches from random images to avoid materializing all patches.
+
+        Args:
+            X: Flattened images (N, C*H*W), values in [0, 255] or [0, 1].
+        """
+        rng = np.random.RandomState(self.seed)
+        C, H, W = self.image_shape
+        images = X.reshape(-1, C, H, W).astype(np.float64)
+        if images.max() > 1.5:
+            images = images / 255.0
+        N = images.shape[0]
+
+        # --- Layer 1: subsample patches from random images ---
+        _, (oh, ow) = _extract_patches_2d(images[:1], self.patch_size_1, self.stride_1)
+        n_patches_per_image = oh * ow
+        # Pick enough random images to gather n_patches_fit patches
+        n_img_needed = min(N, max(200, self.n_patches_fit // n_patches_per_image + 1))
+        img_idx = rng.choice(N, n_img_needed, replace=False)
+        sample_patches, _ = _extract_patches_2d(
+            images[img_idx], self.patch_size_1, self.stride_1
+        )
+        fit_patches = self._normalize_patches(
+            sample_patches.reshape(-1, sample_patches.shape[-1])
+        )
+        if fit_patches.shape[0] > self.n_patches_fit:
+            idx = rng.choice(fit_patches.shape[0], self.n_patches_fit, replace=False)
+            fit_patches = fit_patches[idx]
+
+        self._anchors_1, self._W_half_inv_1 = _nystrom_fit(
+            fit_patches, self.n_components_1, self.sigma_1, seed=self.seed
+        )
+
+        # --- Forward pass through layer 1 (batched) ---
+        maps_l1 = self._forward_layer1(images)
+
+        # --- Layer 2: subsample patches from layer 1 maps ---
+        _, (oh2, ow2) = _extract_patches_2d(
+            maps_l1[:1], self.patch_size_2, self.stride_2
+        )
+        n_patches_per_image_l2 = oh2 * ow2
+        n_img_needed_2 = min(
+            N, max(200, self.n_patches_fit // n_patches_per_image_l2 + 1)
+        )
+        img_idx_2 = rng.choice(N, n_img_needed_2, replace=False)
+        sample_patches_2, _ = _extract_patches_2d(
+            maps_l1[img_idx_2], self.patch_size_2, self.stride_2
+        )
+        fit_patches_2 = self._normalize_patches(
+            sample_patches_2.reshape(-1, sample_patches_2.shape[-1])
+        )
+        if fit_patches_2.shape[0] > self.n_patches_fit:
+            idx = rng.choice(fit_patches_2.shape[0], self.n_patches_fit, replace=False)
+            fit_patches_2 = fit_patches_2[idx]
+
+        self._anchors_2, self._W_half_inv_2 = _nystrom_fit(
+            fit_patches_2, self.n_components_2, self.sigma_2, seed=self.seed + 1
+        )
+
+        return self
+
+    def _forward_layer1(self, images: np.ndarray) -> np.ndarray:
+        """Run layer 1: patches -> Nyström -> reshape -> pool.
+
+        Processes images in mini-batches to limit memory usage.
+
+        Args:
+            images: (N, C, H, W)
+
+        Returns:
+            Feature maps (N, n_components_1, H1, W1) after pooling.
+        """
+        N = images.shape[0]
+        # Determine spatial dimensions from a single probe
+        _, (oh, ow) = _extract_patches_2d(images[:1], self.patch_size_1, self.stride_1)
+        pH = oh // self.pool_size_1
+        pW = ow // self.pool_size_1
+        all_maps = np.empty((N, self.n_components_1, pH, pW))
+
+        # Process in chunks of images to keep patch count manageable
+        chunk = max(1, self.batch_size // (oh * ow))
+        for start in range(0, N, chunk):
+            end = min(start + chunk, N)
+            patches, _ = _extract_patches_2d(
+                images[start:end], self.patch_size_1, self.stride_1
+            )
+            flat = self._normalize_patches(patches.reshape(-1, patches.shape[-1]))
+            projected = _nystrom_transform(
+                flat,
+                self._anchors_1,
+                self._W_half_inv_1,
+                self.sigma_1,
+                batch_size=self.batch_size,
+            )
+            n_chunk = end - start
+            maps = projected.reshape(n_chunk, oh, ow, self.n_components_1)
+            maps = maps.transpose(0, 3, 1, 2)
+            all_maps[start:end] = _spatial_pool(maps, self.pool_size_1)
+
+        return all_maps
+
+    def transform(self, X: np.ndarray) -> np.ndarray:
+        """Extract CKN features for a set of images.
+
+        Args:
+            X: Flattened images (N, C*H*W)
+
+        Returns:
+            Feature matrix (N, n_components_2)
+        """
+        C, H, W = self.image_shape
+        images = X.reshape(-1, C, H, W).astype(np.float64)
+        if images.max() > 1.5:
+            images = images / 255.0
+
+        N = images.shape[0]
+
+        # Layer 1
+        maps_l1 = self._forward_layer1(images)
+
+        # Layer 2: patches -> Nyström -> global average pool (batched)
+        _, (oh2, ow2) = _extract_patches_2d(
+            maps_l1[:1], self.patch_size_2, self.stride_2
+        )
+        features = np.empty((N, self.n_components_2))
+
+        chunk = max(1, self.batch_size // (oh2 * ow2))
+        for start in range(0, N, chunk):
+            end = min(start + chunk, N)
+            patches_l2, _ = _extract_patches_2d(
+                maps_l1[start:end], self.patch_size_2, self.stride_2
+            )
+            flat2 = self._normalize_patches(
+                patches_l2.reshape(-1, patches_l2.shape[-1])
+            )
+            projected2 = _nystrom_transform(
+                flat2,
+                self._anchors_2,
+                self._W_half_inv_2,
+                self.sigma_2,
+                batch_size=self.batch_size,
+            )
+            n_chunk = end - start
+            maps_l2 = projected2.reshape(n_chunk, oh2, ow2, self.n_components_2)
+            features[start:end] = maps_l2.mean(axis=(1, 2))
+
+        # L2 normalize final features
+        norms = np.linalg.norm(features, axis=1, keepdims=True)
+        norms = np.maximum(norms, 1e-8)
+        features = features / norms
+
+        return features
+
+
+# Module-level cache for ckn_kernel to avoid redundant refitting across calls.
+_ckn_cache: dict = {}
+
+
+def ckn_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    d: int = 3,
+    c: float = 1.0,
+    patch_size_1: int = 3,
+    stride_1: int = 1,
+    n_components_1: int = 256,
+    sigma_1: float = 1.2,
+    pool_size_1: int = 2,
+    patch_size_2: int = 3,
+    stride_2: int = 1,
+    n_components_2: int = 512,
+    sigma_2: float = 1.2,
+    pool_size_2: int = 2,
+    n_patches_fit: int = 50000,
+    batch_size: int = 10000,
+    seed: int = 42,
+) -> np.ndarray:
+    """Polynomial kernel on 2-layer CKN features.
+
+    Always fits the CKN on X2 (the reference / training set). Caches the
+    fitted extractor and X2 features so that repeated calls with the same
+    X2 (e.g. training Gram then test Gram) avoid redundant computation.
+
+    Args:
+        X1: Query images (n1, C*H*W)
+        X2: Reference images (n2, C*H*W) — CKN is always fitted on this set
+        d: Polynomial degree
+        c: Polynomial bias
+        (remaining): CKN architecture hyperparameters
+
+    Returns:
+        Gram matrix (n1, n2)
+    """
+    # Cache key: id of the X2 array object
+    cache_key = id(X2)
+
+    if cache_key in _ckn_cache:
+        extractor, F2 = _ckn_cache[cache_key]
+    else:
+        extractor = CKNFeatureExtractor(
+            patch_size_1=patch_size_1,
+            stride_1=stride_1,
+            n_components_1=n_components_1,
+            sigma_1=sigma_1,
+            pool_size_1=pool_size_1,
+            patch_size_2=patch_size_2,
+            stride_2=stride_2,
+            n_components_2=n_components_2,
+            sigma_2=sigma_2,
+            pool_size_2=pool_size_2,
+            n_patches_fit=n_patches_fit,
+            batch_size=batch_size,
+            seed=seed,
+        )
+        extractor.fit(X2)
+        F2 = extractor.transform(X2)
+        _ckn_cache.clear()
+        _ckn_cache[cache_key] = (extractor, F2)
+
+    if X1 is X2:
+        F1 = F2
+    else:
+        F1 = extractor.transform(X1)
+
+    return (F1 @ F2.T + c) ** d
+
+
+# ---------------------------------------------------------------------------
+# HOG + CKN Feature Concatenation Kernel
+# ---------------------------------------------------------------------------
+
+_hog_ckn_cache: dict = {}
+
+
+def hog_ckn_concat_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    d: int = 5,
+    c: float = 1.0,
+    w_hog: float = 0.3,
+    # HOG params
+    cell_size: int = 4,
+    n_bins: int = 9,
+    block_size: int = 2,
+    # CKN params
+    patch_size_1: int = 3,
+    stride_1: int = 1,
+    n_components_1: int = 256,
+    sigma_1: float = 0.6,
+    pool_size_1: int = 2,
+    patch_size_2: int = 3,
+    stride_2: int = 1,
+    n_components_2: int = 512,
+    sigma_2: float = 0.6,
+    pool_size_2: int = 2,
+    n_patches_fit: int = 50000,
+    batch_size: int = 10000,
+    seed: int = 42,
+) -> np.ndarray:
+    """Polynomial kernel on concatenated [w*HOG_norm, (1-w)*CKN] features.
+
+    Combines per-channel Color HOG descriptors with 2-layer CKN features
+    via weighted L2-normalized concatenation, then applies a polynomial kernel.
+
+    CKN is always fitted on X2 (training set). Results are cached.
+
+    Args:
+        X1: Query images (n1, C*H*W)
+        X2: Reference/training images (n2, C*H*W)
+        d: Polynomial degree
+        c: Polynomial bias
+        w_hog: Weight for HOG features (CKN weight = 1 - w_hog)
+
+    Returns:
+        Gram matrix (n1, n2)
+    """
+    w_ckn = 1.0 - w_hog
+    cache_key = id(X2)
+
+    if cache_key in _hog_ckn_cache:
+        extractor, F2 = _hog_ckn_cache[cache_key]
+    else:
+        # Extract and normalize HOG features for X2
+        H2 = extract_color_hog_features(
+            X2, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        h2_norms = np.linalg.norm(H2, axis=1, keepdims=True)
+        h2_norms = np.maximum(h2_norms, 1e-8)
+        H2_n = H2 / h2_norms
+
+        # Fit and transform CKN on X2
+        extractor = CKNFeatureExtractor(
+            patch_size_1=patch_size_1,
+            stride_1=stride_1,
+            n_components_1=n_components_1,
+            sigma_1=sigma_1,
+            pool_size_1=pool_size_1,
+            patch_size_2=patch_size_2,
+            stride_2=stride_2,
+            n_components_2=n_components_2,
+            sigma_2=sigma_2,
+            pool_size_2=pool_size_2,
+            n_patches_fit=n_patches_fit,
+            batch_size=batch_size,
+            seed=seed,
+        )
+        extractor.fit(X2)
+        C2 = extractor.transform(X2)  # already L2-normalized
+
+        F2 = np.hstack([w_hog * H2_n, w_ckn * C2])
+        _hog_ckn_cache.clear()
+        _hog_ckn_cache[cache_key] = (extractor, F2)
+
+    if X1 is X2:
+        F1 = F2
+    else:
+        H1 = extract_color_hog_features(
+            X1, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        h1_norms = np.linalg.norm(H1, axis=1, keepdims=True)
+        h1_norms = np.maximum(h1_norms, 1e-8)
+        H1_n = H1 / h1_norms
+        C1 = extractor.transform(X1)
+        F1 = np.hstack([w_hog * H1_n, w_ckn * C1])
+
+    return (F1 @ F2.T + c) ** d

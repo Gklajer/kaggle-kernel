@@ -9,11 +9,13 @@ import yaml
 from kernel_methods.classifiers import KernelRidgeClassifier, KernelSVM
 from kernel_methods.data import augment_with_flips, load_features, load_labels
 from kernel_methods.kernels import (
+    ckn_kernel,
     color_hog_chi2_kernel,
     color_hog_intersection_kernel,
     color_hog_polynomial_kernel,
     hog_chi2_kernel,
     hog_intersection_kernel,
+    hog_ckn_concat_kernel,
     hog_polynomial_kernel,
     hog_rbf_kernel,
     linear_kernel,
@@ -36,6 +38,8 @@ KERNEL_MAP = {
     "color_hog_polynomial_kernel": color_hog_polynomial_kernel,
     "color_hog_chi2_kernel": color_hog_chi2_kernel,
     "color_hog_intersection_kernel": color_hog_intersection_kernel,
+    "ckn_kernel": ckn_kernel,
+    "hog_ckn_concat_kernel": hog_ckn_concat_kernel,
 }
 
 CLASSIFIER_MAP = {

@@ -100,3 +100,50 @@ A single 80/20 split is fast but variance-prone — one unlucky split can mislea
 $$\\text{CV}\_k = \\frac{1}{k}\\sum\_{i=1}^k \\text{acc}(f\_{-i}, \\text{fold}\_i)$$
 
 Run via `--kfold 5` in `evaluate.py`. The mean and standard deviation across folds are reported to surface overfitting risks.
+
+## 8. Convolutional Kernel Networks (CKN)
+
+The HOG pipeline remained the strongest handcrafted representation, but it saturates once polynomial interactions on gradient histograms are exhausted. To introduce learned local invariances without leaving the kernel-method setting, we implemented a **two-layer Convolutional Kernel Network** using Nystr\\u00f6m approximations of Gaussian patch kernels.
+
+### Nystr\\u00f6m Approximation of Patch Kernels
+
+Given normalized patch vectors $p \\in \\mathbb{R}^D$, we define a Gaussian kernel
+$$k(p, q) = \\exp\\left(-\\frac{|p-q|^2}{2\\sigma^2}\\right).$$
+
+Instead of forming the full patch-level Gram matrix over millions of extracted patches, we sample a set of anchor patches $Z = {z_1, \\dots, z_m}$ and approximate the implicit feature map by
+$$\\phi(p) \\approx k(p, Z) K(Z, Z)^{-1/2},$$
+where $k(p, Z) \\in \\mathbb{R}^m$ contains similarities between patch $p$ and the anchor bank. This preserves the local nonlinear geometry while keeping the representation tractable.
+
+### Two-Layer Architecture
+
+The implemented pipeline mirrors a shallow convolutional network inside the RKHS:
+
+1. Extract overlapping RGB patches from each $32 \\times 32$ image.
+1. L2-normalize each patch and project it through the first Nystr\\u00f6m map.
+1. Reshape the projected patch responses into spatial feature maps and apply average pooling.
+1. Extract second-layer patches from those pooled feature maps.
+1. Project them through a second Nystr\\u00f6m map and globally average pool the responses.
+
+This yields a final image descriptor $c(x) \\in \\mathbb{R}^{m_2}$ that is L2-normalized before entering a polynomial kernel:
+$$K\_{\\text{CKN}}(x, x') = (c(x)^T c(x') + c_0)^d.$$
+
+The implementation fits the Nystr\\u00f6m anchors on the reference set only and caches the resulting extractor so that training and test Gram computations reuse the same representation. Mini-batch projection is necessary to avoid out-of-memory failures when stride 1 produces hundreds of patches per image.
+
+### Why Pure CKN Was Not Enough
+
+Standalone CKN reached only about $54%$ validation accuracy, below the best Color HOG model. The learned local kernel features capture texture and shape, but on this small training set they are less discriminative than strong gradient histograms for class-level semantics. In practice, the CKN Gram matrix also had a narrow dynamic range, which limited separation power when used alone.
+
+## 9. Why HOG + CKN Worked Better Than Either Alone
+
+Directly summing HOG and CKN Gram matrices was unstable because the polynomial HOG Gram operated at a much larger numerical scale than the CKN Gram. Cosine normalization fixed part of that issue and raised validation accuracy to about $63.0%$, but the best result came from combining the representations before the kernel stage.
+
+Let $h(x)$ denote the L2-normalized Color HOG descriptor and $c(x)$ the L2-normalized CKN descriptor. We form
+$$f(x) = [w\_{\\text{hog}} h(x) ; (1 - w\_{\\text{hog}}) c(x)]$$
+and apply a polynomial kernel on the concatenated feature vector:
+$$K\_{\\text{concat}}(x, x') = (f(x)^T f(x') + c_0)^d.$$
+
+This feature-level fusion is stronger than Gram-level averaging because the polynomial kernel can model cross-interactions between HOG and CKN coordinates. The best observed setting used $w\_{\\text{hog}} = 0.3$, degree $d=5$, $\\sigma_1 = \\sigma_2 = 0.6$, and $\\lambda = 10^{-5}$, reaching roughly $63.2%-63.5%$ validation accuracy.
+
+## 10. Current Outcome
+
+As of 2026-03-09, the final submitted **HOG + CKN feature concatenation** model reached **0.6150** on the public Kaggle leaderboard, placing **Gary KLAJER** at **rank 10**. The public leader is currently at **0.6850**, so the remaining gap is about **7 points**, which is too large to close with minor hyperparameter tweaks alone; the next improvements will likely need stronger data augmentation, better feature fusion, or a more discriminative local representation.

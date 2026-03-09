@@ -5,7 +5,7 @@ import yaml
 
 from kernel_methods.classifiers import KernelRidgeClassifier
 from kernel_methods.data import augment_with_flips, load_features, load_labels
-from kernel_methods.kernels import color_hog_polynomial_kernel
+from kernel_methods.kernels import hog_ckn_concat_kernel
 
 
 def main() -> None:
@@ -30,20 +30,16 @@ def main() -> None:
     print(f"Training set after augmentation: {Xtr.shape}")
 
     # Load kwargs for best performing model
-    config_path = "configs/experiments/color_hog_polynomial.yaml"
+    config_path = "configs/experiments/hog_ckn_concat.yaml"
     print(f"Loading config from {config_path}")
     with open(config_path, "r") as f:
         config = yaml.safe_load(f)
 
-    # Initialize classifier with cosine kernel normalization
     kwargs = config.get("kwargs", {})
 
-    print(
-        "Initializing KernelRidgeClassifier with color_hog_polynomial_kernel (normalized)"
-    )
+    print("Initializing KernelRidgeClassifier with hog_ckn_concat_kernel")
     classifier = KernelRidgeClassifier(
-        kernel_func=color_hog_polynomial_kernel,
-        normalize_kernel=True,
+        kernel_func=hog_ckn_concat_kernel,
         **kwargs,
     )
 

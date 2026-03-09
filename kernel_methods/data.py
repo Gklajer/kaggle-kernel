@@ -2,6 +2,7 @@ import os
 
 import numpy as np
 import pandas as pd
+import scipy.linalg
 
 
 def load_features(path: str) -> np.ndarray:
@@ -38,3 +39,33 @@ def augment_with_flips(
     images = X.reshape(-1, C, H, W)
     flipped = images[:, :, :, ::-1].reshape(X.shape[0], -1)
     return np.concatenate([X, flipped], axis=0), np.concatenate([y, y], axis=0)
+
+
+class ZCAWhitening:
+    """ZCA (Zero-phase Component Analysis) whitening transform.
+
+    Decorrelates pixel features by projecting onto whitened PCA axes
+    rotated back into pixel space, preserving spatial structure.
+    Dramatically improves kernel methods on raw image data.
+    """
+
+    def __init__(self, epsilon: float = 1e-5):
+        self.epsilon = epsilon
+        self._mean: np.ndarray | None = None
+        self._W: np.ndarray | None = None
+
+    def fit(self, X: np.ndarray) -> "ZCAWhitening":
+        """Compute ZCA whitening matrix from training data."""
+        self._mean = X.mean(axis=0)
+        X_c = X - self._mean
+        cov = (X_c.T @ X_c) / X_c.shape[0]
+        eigvals, eigvecs = scipy.linalg.eigh(cov)
+        eigvals = np.maximum(eigvals, 0)
+        # W_zca = V * diag(1/sqrt(lambda + eps)) * V^T
+        scale = 1.0 / np.sqrt(eigvals + self.epsilon)
+        self._W = (eigvecs * scale) @ eigvecs.T
+        return self
+
+    def transform(self, X: np.ndarray) -> np.ndarray:
+        """Apply the fitted ZCA transform."""
+        return (X - self._mean) @ self._W.T

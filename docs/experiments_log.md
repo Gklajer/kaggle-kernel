@@ -19,3 +19,11 @@ This file tracks the different kernel methods, hyperparameters, and their result
 | 2026-03-09 | Color HOG SVM (C=1)          | C=1, d=5, cell=4, bins=9, 2000 iter              | 0.5520       | -               | Fixed dual gradient bug. Ridge still wins; SVM coordinate descent not fully converged.       |
 | 2026-03-09 | Color HOG SVM (C=10)         | C=10, d=5, cell=4, bins=9, 1000 iter             | 0.5520       | -               | C has no effect at this convergence level; more iterations needed.                           |
 | 2026-03-09 | **Color HOG Poly + Augment** | lambda=1e-5, d=5, cell=4, bins=9, flips          | **0.5890**   | -               | **New best.** +2.5pp over baseline. Horizontal flip augmentation doubles effective N.        |
+
+## Latest CKN Results
+
+- 2026-03-09, CKN Poly: `lambda=1e-5`, `d=3`, `sigma=0.6`, 2-layer Nystrom CKN, validation accuracy `0.5400`. Standalone CKN underperformed the best Color HOG setup despite the richer local invariances.
+- 2026-03-09, HOG + CKN Gram Combo: `lambda=1e-7`, `d=3`, `w_hog=0.2`, `w_ckn=0.8`, cosine-normalized Gram combination, validation accuracy `0.6300`. Normalization was required because the HOG polynomial Gram dominated the raw CKN scale.
+- 2026-03-09, HOG + CKN Feature Concat: `lambda=1e-5`, `d=5`, `w_hog=0.3`, `sigma=0.6`, `cell=4`, `bins=9`, validation accuracy `0.6320-0.6350`, Kaggle accuracy `0.6150`. This is the current best setup.
+
+Current public leaderboard snapshot on 2026-03-09: rank 10, score 0.6150. Top public score: 0.6850.

@@ -1,6 +1,13 @@
 import numpy as np
 
 from kernel_methods.kernels import (
+    CKNFeatureExtractor,
+    _extract_patches_2d,
+    _gaussian_kernel_matrix,
+    _nystrom_fit,
+    _nystrom_transform,
+    _spatial_pool,
+    ckn_kernel,
     color_hog_chi2_kernel,
     color_hog_intersection_kernel,
     color_hog_polynomial_kernel,
@@ -8,6 +15,7 @@ from kernel_methods.kernels import (
     extract_hog_features,
     extract_patches,
     hog_chi2_kernel,
+    hog_ckn_concat_kernel,
     hog_intersection_kernel,
     hog_polynomial_kernel,
     hog_rbf_kernel,
@@ -159,3 +167,197 @@ def test_color_hog_chi2_and_intersection_kernels():
     K_int = color_hog_intersection_kernel(X1, X2, cell_size=4, n_bins=9)
     assert K_int.shape == (3, 2)
     assert np.all(K_int >= 0)
+
+
+# ---------------------------------------------------------------------------
+# CKN helper functions
+# ---------------------------------------------------------------------------
+
+
+def test_gaussian_kernel_matrix():
+    X1 = np.array([[0.0, 0.0], [1.0, 1.0]])
+    X2 = np.array([[0.0, 0.0]])
+    K = _gaussian_kernel_matrix(X1, X2, sigma=1.0)
+    assert K.shape == (2, 1)
+    assert K[0, 0] == 1.0
+    assert K[1, 0] < 1.0
+
+
+def test_nystrom_fit_and_transform():
+    rng = np.random.RandomState(0)
+    patches = rng.rand(200, 10)
+    anchors, W_half_inv = _nystrom_fit(patches, n_components=20, sigma=1.0, seed=0)
+    assert anchors.shape == (20, 10)
+    assert W_half_inv.shape == (20, 20)
+
+    projected = _nystrom_transform(patches, anchors, W_half_inv, sigma=1.0)
+    assert projected.shape == (200, 20)
+    assert np.all(np.isfinite(projected))
+
+
+def test_extract_patches_2d():
+    fmaps = np.random.rand(2, 3, 8, 8)
+    patches, (oh, ow) = _extract_patches_2d(fmaps, patch_size=3, stride=2)
+    # (8 - 3) // 2 + 1 = 3
+    assert oh == 3 and ow == 3
+    assert patches.shape == (2, 9, 3 * 3 * 3)
+
+
+def test_spatial_pool():
+    fmaps = np.ones((2, 4, 8, 8))
+    pooled = _spatial_pool(fmaps, pool_size=2)
+    assert pooled.shape == (2, 4, 4, 4)
+    np.testing.assert_allclose(pooled, 1.0)
+
+
+# ---------------------------------------------------------------------------
+# CKNFeatureExtractor
+# ---------------------------------------------------------------------------
+
+
+def test_ckn_feature_extractor():
+    rng = np.random.RandomState(42)
+    # Small images: 3x8x8 = 192 dims, 10 samples
+    X = rng.rand(10, 192)
+    ckn = CKNFeatureExtractor(
+        image_shape=(3, 8, 8),
+        patch_size_1=3,
+        stride_1=1,
+        n_components_1=16,
+        sigma_1=0.6,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=32,
+        sigma_2=0.6,
+        pool_size_2=1,
+        n_patches_fit=500,
+        batch_size=1000,
+        seed=0,
+    )
+    ckn.fit(X)
+    F = ckn.transform(X)
+    assert F.shape == (10, 32)
+    # Should be L2-normalized
+    norms = np.linalg.norm(F, axis=1)
+    np.testing.assert_allclose(norms, 1.0, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# ckn_kernel and hog_ckn_concat_kernel
+# ---------------------------------------------------------------------------
+
+
+def test_ckn_kernel():
+    from kernel_methods.kernels import _ckn_cache
+
+    _ckn_cache.clear()
+    rng = np.random.RandomState(7)
+    # Must be 3*32*32 = 3072 (default image_shape)
+    X_train = rng.rand(8, 3072) * 255
+    X_test = rng.rand(4, 3072) * 255
+    K_train = ckn_kernel(
+        X_train,
+        X_train,
+        d=2,
+        c=1.0,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.6,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=32,
+        sigma_2=0.6,
+        pool_size_2=2,
+        n_patches_fit=500,
+        batch_size=1000,
+        seed=0,
+    )
+    assert K_train.shape == (8, 8)
+    assert np.all(K_train >= 0)
+
+    K_test = ckn_kernel(
+        X_test,
+        X_train,
+        d=2,
+        c=1.0,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.6,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=32,
+        sigma_2=0.6,
+        pool_size_2=2,
+        n_patches_fit=500,
+        batch_size=1000,
+        seed=0,
+    )
+    assert K_test.shape == (4, 8)
+    _ckn_cache.clear()
+
+
+def test_hog_ckn_concat_kernel():
+    from kernel_methods.kernels import _hog_ckn_cache
+
+    _hog_ckn_cache.clear()
+    rng = np.random.RandomState(3)
+    # Must be 3*32*32 = 3072 for HOG to work
+    X_train = rng.rand(8, 3072) * 255
+    X_test = rng.rand(4, 3072) * 255
+
+    K = hog_ckn_concat_kernel(
+        X_train,
+        X_train,
+        d=2,
+        c=1.0,
+        w_hog=0.5,
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.6,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=32,
+        sigma_2=0.6,
+        pool_size_2=1,
+        n_patches_fit=500,
+        batch_size=1000,
+        seed=0,
+    )
+    assert K.shape == (8, 8)
+    assert np.all(K >= 0)
+
+    K_test = hog_ckn_concat_kernel(
+        X_test,
+        X_train,
+        d=2,
+        c=1.0,
+        w_hog=0.5,
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.6,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=32,
+        sigma_2=0.6,
+        pool_size_2=1,
+        n_patches_fit=500,
+        batch_size=1000,
+        seed=0,
+    )
+    assert K_test.shape == (4, 8)
+    _hog_ckn_cache.clear()

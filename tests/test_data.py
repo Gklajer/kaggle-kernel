@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from kernel_methods.data import augment_with_flips
+from kernel_methods.data import ZCAWhitening, augment_with_flips
 
 
 def test_augment_with_flips_doubles_dataset():
@@ -32,3 +32,16 @@ def test_augment_with_flips_no_label_arg():
     y = np.zeros(5)
     X_aug, y_aug = augment_with_flips(X, y)
     assert X_aug.shape[0] == 10
+
+
+def test_zca_whitening():
+    """ZCA transform should decorrelate features and be invertible."""
+    rng = np.random.RandomState(0)
+    X = rng.rand(50, 20)
+    zca = ZCAWhitening(epsilon=1e-5)
+    zca.fit(X)
+    X_w = zca.transform(X)
+    assert X_w.shape == X.shape
+    # Covariance of whitened data should be approximately identity
+    cov = (X_w - X_w.mean(axis=0)).T @ (X_w - X_w.mean(axis=0)) / X_w.shape[0]
+    np.testing.assert_allclose(cov, np.eye(20), atol=1e-3)

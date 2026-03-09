@@ -1,0 +1,19 @@
+name: "CKN 2-layer Polynomial d=3"
+kernel_func: "ckn_kernel"
+kwargs:
+  lambda_reg: 0.00001
+  d: 3
+  c: 1.0
+  patch_size_1: 3
+  stride_1: 1
+  n_components_1: 256
+  sigma_1: 1.2
+  pool_size_1: 2
+  patch_size_2: 3
+  stride_2: 1
+  n_components_2: 512
+  sigma_2: 1.2
+  pool_size_2: 2
+  n_patches_fit: 50000
+  batch_size: 10000
+  seed: 42
