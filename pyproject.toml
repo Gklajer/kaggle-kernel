@@ -19,7 +19,7 @@ dependencies = [
 
 [project.scripts]
 start = "scripts.start:main"
-evaluate = "scripts.evaluate:evaluate_model"
+evaluate = "scripts.evaluate:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["kernel_methods", "scripts"]
