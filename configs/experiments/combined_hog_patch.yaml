@@ -1,0 +1,20 @@
+name: "HOG Poly d=5 + Patch Poly d=2 Combined"
+kernel_func: "combined"
+components:
+  - kernel_func: "hog_polynomial_kernel"
+    weight: 0.8
+    kwargs:
+      d: 5
+      c: 1.0
+      cell_size: 4
+      n_bins: 9
+      block_size: 2
+  - kernel_func: "patch_polynomial_kernel"
+    weight: 0.2
+    kwargs:
+      d: 2
+      c: 1.0
+      patch_size: 8
+      stride: 8
+kwargs:
+  lambda_reg: 0.00001

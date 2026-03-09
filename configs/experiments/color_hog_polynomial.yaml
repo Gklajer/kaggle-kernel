@@ -1,0 +1,9 @@
+name: "Color HOG Polynomial d=5 Kernel Ridge"
+kernel_func: "color_hog_polynomial_kernel"
+kwargs:
+  lambda_reg: 0.00001
+  d: 5
+  c: 1.0
+  cell_size: 4
+  n_bins: 9
+  block_size: 2

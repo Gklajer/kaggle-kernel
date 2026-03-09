@@ -9,6 +9,11 @@ import yaml
 from kernel_methods.classifiers import KernelRidgeClassifier
 from kernel_methods.data import load_features, load_labels
 from kernel_methods.kernels import (
+    color_hog_polynomial_kernel,
+    hog_chi2_kernel,
+    hog_intersection_kernel,
+    hog_polynomial_kernel,
+    hog_rbf_kernel,
     linear_kernel,
     patch_matching_rbf_kernel,
     patch_polynomial_kernel,
@@ -22,6 +27,11 @@ KERNEL_MAP = {
     "patch_rbf_kernel": patch_rbf_kernel,
     "patch_polynomial_kernel": patch_polynomial_kernel,
     "patch_matching_rbf_kernel": patch_matching_rbf_kernel,
+    "hog_rbf_kernel": hog_rbf_kernel,
+    "hog_polynomial_kernel": hog_polynomial_kernel,
+    "hog_chi2_kernel": hog_chi2_kernel,
+    "hog_intersection_kernel": hog_intersection_kernel,
+    "color_hog_polynomial_kernel": color_hog_polynomial_kernel,
 }
 
 
@@ -80,22 +90,42 @@ class ExperimentRunner:
         self.results[name] = acc
         return acc
 
+    def _resolve_kernel(self, exp: Dict[str, Any]) -> Any:
+        """Resolves a kernel function from an experiment config, supporting combinations."""
+        k_name = exp.get("kernel_func")
+        if k_name == "combined":
+            components = exp.get("components", [])
+            if not components:
+                return None, "'combined' kernel requires a 'components' list"
+            funcs, weights, kw_list = [], [], []
+            for c in components:
+                cn = c.get("kernel_func")
+                if cn not in KERNEL_MAP:
+                    return None, f"component kernel '{cn}' not found"
+                funcs.append(KERNEL_MAP[cn])
+                weights.append(c.get("weight", 1.0))
+                kw_list.append(c.get("kwargs", {}))
+            from kernel_methods.kernels import make_combined_kernel
+
+            return make_combined_kernel(funcs, weights, kw_list), None
+        if k_name not in KERNEL_MAP:
+            return None, f"kernel '{k_name}' not found"
+        return KERNEL_MAP[k_name], None
+
     def run_all(self, experiments: List[Dict[str, Any]]) -> None:
         """Executes a list of experiments sequentially."""
         if self.X_train is None:
             self.load_and_split_data()
 
         for exp in experiments:
-            k_name = exp.get("kernel_func")
-            if k_name not in KERNEL_MAP:
-                print(
-                    f"Skipping {exp.get('name')}: kernel '{k_name}' not found on main branch."
-                )
+            kernel_func, err = self._resolve_kernel(exp)
+            if err:
+                print(f"Skipping {exp.get('name')}: {err}")
                 continue
 
             self.run_experiment(
                 name=exp["name"],
-                kernel_func=KERNEL_MAP[k_name],
+                kernel_func=kernel_func,
                 kwargs=exp.get("kwargs", {}),
             )
 

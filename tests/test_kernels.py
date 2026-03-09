@@ -1,13 +1,22 @@
 import numpy as np
 
 from kernel_methods.kernels import (
+    color_hog_polynomial_kernel,
+    extract_color_hog_features,
+    extract_hog_features,
     extract_patches,
+    hog_chi2_kernel,
+    hog_intersection_kernel,
+    hog_polynomial_kernel,
+    hog_rbf_kernel,
     linear_kernel,
-    rbf_kernel,
-    patch_rbf_kernel,
+    make_combined_kernel,
+    normalize_kernel,
+    patch_matching_kernel,
     patch_matching_rbf_kernel,
     patch_polynomial_kernel,
-    patch_matching_kernel,
+    patch_rbf_kernel,
+    rbf_kernel,
 )
 
 
@@ -62,3 +71,75 @@ def test_patch_kernels():
     # 4. Patch Matching Kernel
     K_match2 = patch_matching_kernel(X1, X2, patch_size=4, stride=4)
     assert K_match2.shape == (3, 2)
+
+
+def test_extract_hog_features():
+    X = np.random.rand(4, 3072)
+    H = extract_hog_features(X, cell_size=4, n_bins=9, block_size=2)
+    assert H.shape[0] == 4
+    assert H.shape[1] > 0
+    # Block-normalized rows should have bounded norm
+    assert np.all(np.isfinite(H))
+
+
+def test_hog_kernels():
+    X1 = np.random.rand(3, 3072)
+    X2 = np.random.rand(2, 3072)
+
+    K_rbf = hog_rbf_kernel(X1, X2, sigma=5.0, cell_size=4, n_bins=9)
+    assert K_rbf.shape == (3, 2)
+    assert np.all(K_rbf > 0)
+
+    K_poly = hog_polynomial_kernel(X1, X2, d=2, c=1.0, cell_size=4, n_bins=9)
+    assert K_poly.shape == (3, 2)
+    assert np.all(K_poly >= 0)
+
+
+def test_normalize_kernel():
+    X = np.random.rand(5, 3072)
+    K = linear_kernel(X, X)
+    K_norm = normalize_kernel(K)
+    # Diagonal should be 1
+    np.testing.assert_allclose(np.diag(K_norm), np.ones(5), atol=1e-6)
+
+
+def test_make_combined_kernel():
+    X1 = np.random.rand(3, 3072)
+    X2 = np.random.rand(2, 3072)
+    kern = make_combined_kernel(
+        kernel_funcs=[linear_kernel, linear_kernel],
+        weights=[0.5, 0.5],
+        kernel_kwargs=[{}, {}],
+    )
+    K = kern(X1, X2)
+    K_expected = linear_kernel(X1, X2)
+    np.testing.assert_allclose(K, K_expected, rtol=1e-6)
+
+
+def test_color_hog_features():
+    X = np.random.rand(3, 3072)
+    H = extract_color_hog_features(X, cell_size=4, n_bins=9, block_size=2)
+    H_gray = extract_hog_features(X, cell_size=4, n_bins=9, block_size=2)
+    # Color HOG should have 3x as many features as grayscale HOG
+    assert H.shape == (3, 3 * H_gray.shape[1])
+    assert np.all(np.isfinite(H))
+
+
+def test_color_hog_polynomial_kernel():
+    X1 = np.random.rand(3, 3072)
+    X2 = np.random.rand(2, 3072)
+    K = color_hog_polynomial_kernel(X1, X2, d=2, c=1.0, cell_size=4, n_bins=9)
+    assert K.shape == (3, 2)
+    assert np.all(K >= 0)
+
+
+def test_hog_chi2_and_intersection_kernels():
+    X1 = np.random.rand(3, 3072)
+    X2 = np.random.rand(2, 3072)
+    K_chi2 = hog_chi2_kernel(X1, X2, gamma=1.0, cell_size=4, n_bins=9)
+    assert K_chi2.shape == (3, 2)
+    assert np.all(K_chi2 > 0) and np.all(K_chi2 <= 1.0)
+
+    K_int = hog_intersection_kernel(X1, X2, cell_size=4, n_bins=9)
+    assert K_int.shape == (3, 2)
+    assert np.all(K_int >= 0)

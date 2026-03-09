@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from kernel_methods.classifiers import KernelRidgeClassifier
+from kernel_methods.classifiers import KernelRidgeClassifier, KernelSVM
 from kernel_methods.kernels import linear_kernel, rbf_kernel
 
 
@@ -49,3 +49,23 @@ def test_classifier_predict_unfit_raises():
     clf = KernelRidgeClassifier()
     with pytest.raises(ValueError):
         clf.predict(np.array([[1.0]]))
+
+
+def test_kernel_svm_multiclass():
+    """Verify KernelSVM can separate simple linearly separable classes."""
+    X = np.array(
+        [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
+    )
+    y = np.array([0, 0, 1, 1, 2, 2])
+    svm = KernelSVM(kernel_func=linear_kernel, C=10.0, max_iter=200)
+    svm.fit(X, y)
+    preds = svm.predict(X)
+    assert preds.shape == (6,)
+    np.testing.assert_array_equal(preds, y)
+
+
+def test_kernel_svm_predict_unfit_raises():
+    """Validate exception if KernelSVM predict is called before fit."""
+    svm = KernelSVM()
+    with pytest.raises(ValueError):
+        svm.predict(np.array([[1.0, 2.0]]))

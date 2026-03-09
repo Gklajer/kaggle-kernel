@@ -1,0 +1,29 @@
+name: "HOG Multi-Scale 3-way Poly Combined"
+kernel_func: "combined"
+components:
+  - kernel_func: "hog_polynomial_kernel"
+    weight: 0.5
+    kwargs:
+      d: 5
+      c: 1.0
+      cell_size: 2
+      n_bins: 9
+      block_size: 2
+  - kernel_func: "hog_polynomial_kernel"
+    weight: 0.3
+    kwargs:
+      d: 5
+      c: 1.0
+      cell_size: 4
+      n_bins: 9
+      block_size: 2
+  - kernel_func: "hog_polynomial_kernel"
+    weight: 0.2
+    kwargs:
+      d: 5
+      c: 1.0
+      cell_size: 8
+      n_bins: 9
+      block_size: 2
+kwargs:
+  lambda_reg: 0.00001

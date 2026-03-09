@@ -5,7 +5,7 @@ import yaml
 
 from kernel_methods.classifiers import KernelRidgeClassifier
 from kernel_methods.data import load_features, load_labels
-from kernel_methods.kernels import patch_polynomial_kernel
+from kernel_methods.kernels import color_hog_polynomial_kernel
 
 
 def main() -> None:
@@ -25,12 +25,8 @@ def main() -> None:
         print("Ensure Xtr.csv, Xte.csv, and Ytr.csv exist inside the 'data' folder.")
         return
 
-    # Remove artificial scaling since the arrays match Kaggle's CSV formats
-    # Xtr = Xtr
-    # Xte = Xte
-
     # Load kwargs for best performing model
-    config_path = "configs/experiments/patch_polynomial.yaml"
+    config_path = "configs/experiments/color_hog_polynomial.yaml"
     print(f"Loading config from {config_path}")
     with open(config_path, "r") as f:
         config = yaml.safe_load(f)
@@ -38,8 +34,10 @@ def main() -> None:
     # Initialize classifier
     kwargs = config.get("kwargs", {})
 
-    print("Initializing KernelRidgeClassifier with patch_polynomial_kernel")
-    classifier = KernelRidgeClassifier(kernel_func=patch_polynomial_kernel, **kwargs)
+    print("Initializing KernelRidgeClassifier with color_hog_polynomial_kernel")
+    classifier = KernelRidgeClassifier(
+        kernel_func=color_hog_polynomial_kernel, **kwargs
+    )
 
     print(f"Training classifier with config: {kwargs}")
     classifier.fit(Xtr, Ytr)

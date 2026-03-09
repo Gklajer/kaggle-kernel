@@ -1,0 +1,9 @@
+name: "HOG Polynomial bins18 Kernel Ridge"
+kernel_func: "hog_polynomial_kernel"
+kwargs:
+  lambda_reg: 0.01
+  d: 2
+  c: 1.0
+  cell_size: 4
+  n_bins: 18
+  block_size: 2
