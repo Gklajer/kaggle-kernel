@@ -1,0 +1,7 @@
+name: "RFF Raw Pixel RBF Ridge"
+classifier: "rff"
+kwargs:
+  sigma: 20.0
+  n_random_features: 4096
+  lambda_reg: 0.001
+  feature_type: "raw"

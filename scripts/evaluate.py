@@ -6,7 +6,13 @@ from typing import Any, Callable, Dict, List
 import numpy as np
 import yaml
 
-from kernel_methods.classifiers import KernelRidgeClassifier, KernelSVM
+from kernel_methods.classifiers import (
+    FisherVectorClassifier,
+    FisherVectorHOGClassifier,
+    KernelRidgeClassifier,
+    KernelSVM,
+    RFFRidgeClassifier,
+)
 from kernel_methods.data import augment_with_flips, load_features, load_labels
 from kernel_methods.kernels import (
     ckn_kernel,
@@ -45,6 +51,9 @@ KERNEL_MAP = {
 CLASSIFIER_MAP = {
     "ridge": KernelRidgeClassifier,
     "svm": KernelSVM,
+    "fisher_vector": FisherVectorClassifier,
+    "fisher_vector_hog": FisherVectorHOGClassifier,
+    "rff": RFFRidgeClassifier,
 }
 
 
@@ -115,7 +124,10 @@ class ExperimentRunner:
     ) -> float:
         """Runs a single experiment with the specified kernel and hyperparameters."""
         print(f"\n--- Running Experiment: {name} ---")
-        clf = classifier_cls(kernel_func=kernel_func, **kwargs)
+        if kernel_func is not None:
+            clf = classifier_cls(kernel_func=kernel_func, **kwargs)
+        else:
+            clf = classifier_cls(**kwargs)
 
         print("1. Fitting...")
         clf.fit(self.X_train, self.y_train)
@@ -159,7 +171,10 @@ class ExperimentRunner:
             if self.augment:
                 X_tr, y_tr = augment_with_flips(X_tr, y_tr)
 
-            clf = classifier_cls(kernel_func=kernel_func, **kwargs)
+            if kernel_func is not None:
+                clf = classifier_cls(kernel_func=kernel_func, **kwargs)
+            else:
+                clf = classifier_cls(**kwargs)
             clf.fit(X_tr, y_tr)
             acc = np.mean(clf.predict(X_va) == y_va)
             fold_accs.append(acc)
@@ -174,6 +189,8 @@ class ExperimentRunner:
     def _resolve_kernel(self, exp: Dict[str, Any]) -> Any:
         """Resolves a kernel function from an experiment config, supporting combinations."""
         k_name = exp.get("kernel_func")
+        if k_name is None or k_name == "none":
+            return None, None
         if k_name == "combined":
             components = exp.get("components", [])
             if not components:

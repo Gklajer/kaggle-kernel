@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 
-from kernel_methods.classifiers import KernelRidgeClassifier, KernelSVM
+from kernel_methods.classifiers import (
+    FisherVectorClassifier,
+    KernelRidgeClassifier,
+    KernelSVM,
+    RFFRidgeClassifier,
+)
 from kernel_methods.kernels import linear_kernel, rbf_kernel
 
 
@@ -99,3 +104,84 @@ def test_kernel_svm_normalize_kernel():
     preds = svm.predict(X)
     assert preds.shape == (6,)
     assert set(preds).issubset({0, 1, 2})
+
+
+def test_rff_ridge_classifier_basic():
+    """Verify RFFRidgeClassifier can separate simple linearly separable classes."""
+    X = np.array(
+        [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
+    )
+    y = np.array([0, 0, 1, 1, 2, 2])
+    clf = RFFRidgeClassifier(sigma=1.0, n_random_features=512, lambda_reg=0.001)
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (6,)
+    np.testing.assert_array_equal(preds, y)
+
+
+def test_rff_ridge_multi_sigma():
+    """Verify RFFRidgeClassifier with multiple sigma values (stacking)."""
+    X = np.array(
+        [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
+    )
+    y = np.array([0, 0, 1, 1, 2, 2])
+    clf = RFFRidgeClassifier(
+        sigma=[0.5, 1.0, 2.0], n_random_features=256, lambda_reg=0.001
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (6,)
+    assert set(preds).issubset({0, 1, 2})
+
+
+def test_rff_ridge_predict_unfit_raises():
+    """Validate exception if RFFRidgeClassifier predict is called before fit."""
+    clf = RFFRidgeClassifier()
+    with pytest.raises(ValueError):
+        clf.predict(np.array([[1.0, 2.0]]))
+
+
+def test_rff_ridge_with_color_hog():
+    """Verify RFFRidgeClassifier works with color_hog feature extraction."""
+    np.random.seed(42)
+    X = np.random.rand(10, 3072) * 255
+    y = np.array([0, 1, 2, 3, 4, 0, 1, 2, 3, 4])
+    clf = RFFRidgeClassifier(
+        sigma=5.0,
+        n_random_features=256,
+        lambda_reg=0.01,
+        feature_type="color_hog",
+        cell_size=4,
+        n_bins=9,
+        block_size=2,
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (10,)
+    assert set(preds).issubset({0, 1, 2, 3, 4})
+
+
+def test_fisher_vector_classifier_basic():
+    """Verify FisherVectorClassifier fits and predicts on small image data."""
+    np.random.seed(42)
+    X = np.random.rand(20, 3072)
+    y = np.array([0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3])
+    clf = FisherVectorClassifier(
+        lambda_reg=0.01,
+        n_gmm_components=4,
+        n_pca_components=8,
+        patch_size=4,
+        patch_stride=8,
+        gmm_max_iter=10,
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (20,)
+    assert set(preds).issubset({0, 1, 2, 3})
+
+
+def test_fisher_vector_classifier_predict_unfit_raises():
+    """Validate exception if FisherVectorClassifier predict is called before fit."""
+    clf = FisherVectorClassifier()
+    with pytest.raises(ValueError):
+        clf.predict(np.array([[1.0] * 3072]))

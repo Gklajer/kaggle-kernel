@@ -1,0 +1,11 @@
+name: "Fisher Vector Linear Ridge"
+classifier: "fisher_vector"
+kwargs:
+  lambda_reg: 0.001
+  n_gmm_components: 128
+  n_pca_components: 64
+  patch_size: 8
+  patch_stride: 2
+  n_fit_images: 2000
+  n_gmm_samples: 50000
+  gmm_max_iter: 100

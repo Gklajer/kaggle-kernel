@@ -1,0 +1,10 @@
+name: "RFF Color HOG RBF Ridge"
+classifier: "rff"
+kwargs:
+  sigma: 12.0
+  n_random_features: 16384
+  lambda_reg: 0.0001
+  feature_type: "color_hog"
+  cell_size: 4
+  n_bins: 9
+  block_size: 2
