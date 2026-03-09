@@ -1,0 +1,7 @@
+name: "Color HOG Intersection Kernel Ridge"
+kernel_func: "color_hog_intersection_kernel"
+kwargs:
+  lambda_reg: 0.00001
+  cell_size: 4
+  n_bins: 9
+  block_size: 2

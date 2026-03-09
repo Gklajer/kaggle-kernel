@@ -6,9 +6,11 @@ from typing import Any, Callable, Dict, List
 import numpy as np
 import yaml
 
-from kernel_methods.classifiers import KernelRidgeClassifier
-from kernel_methods.data import load_features, load_labels
+from kernel_methods.classifiers import KernelRidgeClassifier, KernelSVM
+from kernel_methods.data import augment_with_flips, load_features, load_labels
 from kernel_methods.kernels import (
+    color_hog_chi2_kernel,
+    color_hog_intersection_kernel,
     color_hog_polynomial_kernel,
     hog_chi2_kernel,
     hog_intersection_kernel,
@@ -32,6 +34,13 @@ KERNEL_MAP = {
     "hog_chi2_kernel": hog_chi2_kernel,
     "hog_intersection_kernel": hog_intersection_kernel,
     "color_hog_polynomial_kernel": color_hog_polynomial_kernel,
+    "color_hog_chi2_kernel": color_hog_chi2_kernel,
+    "color_hog_intersection_kernel": color_hog_intersection_kernel,
+}
+
+CLASSIFIER_MAP = {
+    "ridge": KernelRidgeClassifier,
+    "svm": KernelSVM,
 }
 
 
@@ -44,15 +53,19 @@ class ExperimentRunner:
         data_path_Y: str,
         split_ratio: float = 0.8,
         seed: int = 42,
+        augment: bool = False,
     ):
         self.data_path_X = data_path_X
         self.data_path_Y = data_path_Y
         self.split_ratio = split_ratio
         self.seed = seed
+        self.augment = augment
         self.X_train = None
         self.X_val = None
         self.y_train = None
         self.y_val = None
+        self.X_full = None
+        self.y_full = None
         self.results = {}
 
     def load_and_split_data(self) -> None:
@@ -66,18 +79,39 @@ class ExperimentRunner:
         split_idx = int(n_samples * self.split_ratio)
         train_idx, val_idx = indices[:split_idx], indices[split_idx:]
 
-        self.X_train, self.y_train = Xtr[train_idx], Ytr[train_idx]
+        X_train_raw, y_train_raw = Xtr[train_idx], Ytr[train_idx]
         self.X_val, self.y_val = Xtr[val_idx], Ytr[val_idx]
+
+        if self.augment:
+            X_train_raw, y_train_raw = augment_with_flips(X_train_raw, y_train_raw)
+            print("Augmented training set with horizontal flips.")
+
+        self.X_train, self.y_train = X_train_raw, y_train_raw
+        self.X_full, self.y_full = Xtr, Ytr
         print(
             f"Data Split -> Train: {self.X_train.shape}, Validation: {self.X_val.shape}"
         )
 
+    def _build_classifier(self, exp: Dict[str, Any], kwargs: Dict[str, Any]) -> Any:
+        """Constructs the appropriate classifier from the experiment config."""
+        clf_name = exp.get("classifier", "ridge")
+        clf_cls = CLASSIFIER_MAP.get(clf_name)
+        if clf_cls is None:
+            raise ValueError(
+                f"Unknown classifier '{clf_name}'. Choose from: {list(CLASSIFIER_MAP)}"
+            )
+        return clf_cls
+
     def run_experiment(
-        self, name: str, kernel_func: Callable, kwargs: Dict[str, Any]
+        self,
+        name: str,
+        kernel_func: Callable,
+        kwargs: Dict[str, Any],
+        classifier_cls: type,
     ) -> float:
         """Runs a single experiment with the specified kernel and hyperparameters."""
         print(f"\n--- Running Experiment: {name} ---")
-        clf = KernelRidgeClassifier(kernel_func=kernel_func, **kwargs)
+        clf = classifier_cls(kernel_func=kernel_func, **kwargs)
 
         print("1. Fitting...")
         clf.fit(self.X_train, self.y_train)
@@ -89,6 +123,49 @@ class ExperimentRunner:
 
         self.results[name] = acc
         return acc
+
+    def run_kfold_experiment(
+        self,
+        name: str,
+        kernel_func: Callable,
+        kwargs: Dict[str, Any],
+        classifier_cls: type,
+        k: int,
+    ) -> float:
+        """Runs k-fold cross-validation for more reliable accuracy estimates."""
+        if self.X_full is None:
+            self.load_and_split_data()
+
+        X, y = self.X_full, self.y_full
+        n = X.shape[0]
+        np.random.seed(self.seed)
+        indices = np.random.permutation(n)
+        fold_size = n // k
+        fold_accs = []
+
+        print(f"\n--- {k}-Fold CV: {name} ---")
+        for fold in range(k):
+            val_idx = indices[fold * fold_size : (fold + 1) * fold_size]
+            train_idx = np.concatenate(
+                [indices[: fold * fold_size], indices[(fold + 1) * fold_size :]]
+            )
+            X_tr, y_tr = X[train_idx], y[train_idx]
+            X_va, y_va = X[val_idx], y[val_idx]
+
+            if self.augment:
+                X_tr, y_tr = augment_with_flips(X_tr, y_tr)
+
+            clf = classifier_cls(kernel_func=kernel_func, **kwargs)
+            clf.fit(X_tr, y_tr)
+            acc = np.mean(clf.predict(X_va) == y_va)
+            fold_accs.append(acc)
+            print(f"  Fold {fold + 1}/{k}: {acc:.4f}")
+
+        mean_acc = float(np.mean(fold_accs))
+        std_acc = float(np.std(fold_accs))
+        print(f"{name} {k}-Fold CV: {mean_acc:.4f} ± {std_acc:.4f}")
+        self.results[name] = mean_acc
+        return mean_acc
 
     def _resolve_kernel(self, exp: Dict[str, Any]) -> Any:
         """Resolves a kernel function from an experiment config, supporting combinations."""
@@ -112,7 +189,7 @@ class ExperimentRunner:
             return None, f"kernel '{k_name}' not found"
         return KERNEL_MAP[k_name], None
 
-    def run_all(self, experiments: List[Dict[str, Any]]) -> None:
+    def run_all(self, experiments: List[Dict[str, Any]], kfold: int = 0) -> None:
         """Executes a list of experiments sequentially."""
         if self.X_train is None:
             self.load_and_split_data()
@@ -123,14 +200,29 @@ class ExperimentRunner:
                 print(f"Skipping {exp.get('name')}: {err}")
                 continue
 
-            self.run_experiment(
-                name=exp["name"],
-                kernel_func=kernel_func,
-                kwargs=exp.get("kwargs", {}),
-            )
+            try:
+                classifier_cls = self._build_classifier(exp, exp.get("kwargs", {}))
+            except ValueError as e:
+                print(f"Skipping {exp.get('name')}: {e}")
+                continue
+
+            if kfold > 1:
+                self.run_kfold_experiment(
+                    name=exp["name"],
+                    kernel_func=kernel_func,
+                    kwargs=exp.get("kwargs", {}),
+                    classifier_cls=classifier_cls,
+                    k=kfold,
+                )
+            else:
+                self.run_experiment(
+                    name=exp["name"],
+                    kernel_func=kernel_func,
+                    kwargs=exp.get("kwargs", {}),
+                    classifier_cls=classifier_cls,
+                )
 
         print("\n=== Final Results Summary ===")
-        # Sort by accuracy descending
         for name, acc in sorted(self.results.items(), key=lambda x: x[1], reverse=True):
             print(f"{name:<30}: {acc:.4f}")
 
@@ -157,6 +249,17 @@ def main():
         nargs="+",
         type=str,
         help="List of specific experiment config filenames to run (e.g. 'linear.yaml rbf.yaml'). If omitted, defaults to evaluating linear.yaml.",
+    )
+    parser.add_argument(
+        "--augment",
+        action="store_true",
+        help="Augment training data with horizontal flips before fitting.",
+    )
+    parser.add_argument(
+        "--kfold",
+        type=int,
+        default=0,
+        help="Number of folds for cross-validation (0 = use single 80/20 split).",
     )
 
     args = parser.parse_args()
@@ -197,9 +300,13 @@ def main():
         print(f"No experiments found in {args.config}")
         sys.exit(1)
 
-    runner = ExperimentRunner(data_path_X=args.data_x, data_path_Y=args.data_y)
+    runner = ExperimentRunner(
+        data_path_X=args.data_x,
+        data_path_Y=args.data_y,
+        augment=args.augment,
+    )
 
-    runner.run_all(experiments)
+    runner.run_all(experiments, kfold=args.kfold)
 
 
 if __name__ == "__main__":

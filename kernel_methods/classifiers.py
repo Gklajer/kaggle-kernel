@@ -18,20 +18,25 @@ class KernelRidgeClassifier:
         self,
         kernel_func: Callable[..., np.ndarray] = linear_kernel,
         lambda_reg: float = 0.1,
+        normalize_kernel: bool = False,
         **kernel_kwargs: Any,
     ):
         """
         Args:
             kernel_func: Function to compute the Gram matrix.
             lambda_reg: Ridge regularization parameter.
+            normalize_kernel: If True, applies cosine normalization to the Gram matrix
+                so that K(x,x)=1 for all samples, removing magnitude bias.
             **kernel_kwargs: Additional parameters passed strictly to the kernel function.
         """
         self.kernel_func = kernel_func
         self.lambda_reg = lambda_reg
+        self.normalize_kernel = normalize_kernel
         self.kernel_kwargs: Dict[str, Any] = kernel_kwargs
         self.alpha: Optional[np.ndarray] = None
         self.X_train: Optional[np.ndarray] = None
         self.classes_: Optional[np.ndarray] = None
+        self._train_kernel_diag: Optional[np.ndarray] = None
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> None:
         """
@@ -54,6 +59,11 @@ class KernelRidgeClassifier:
         # Construct the fundamental Kernel Gram matrix
         K = self.kernel_func(X, X, **self.kernel_kwargs)
 
+        if self.normalize_kernel:
+            diag = np.sqrt(np.diag(K))
+            self._train_kernel_diag = np.where(diag == 0, 1.0, diag)
+            K = K / np.outer(self._train_kernel_diag, self._train_kernel_diag)
+
         # Closed form Ridge algebraic solution: (K + lambda * n * I) * alpha = Y
         reg_matrix = K + (self.lambda_reg * n_samples) * np.eye(n_samples)
 
@@ -74,6 +84,13 @@ class KernelRidgeClassifier:
             raise ValueError("Classifier must be fitted prior to predicting")
 
         K_test = self.kernel_func(X, self.X_train, **self.kernel_kwargs)
+
+        if self.normalize_kernel and self._train_kernel_diag is not None:
+            K_test_self = self.kernel_func(X, X, **self.kernel_kwargs)
+            test_diag = np.sqrt(np.diag(K_test_self))
+            test_diag = np.where(test_diag == 0, 1.0, test_diag)
+            K_test = K_test / np.outer(test_diag, self._train_kernel_diag)
+
         pred_scores = K_test @ self.alpha
 
         # Determine highest projection dimension axis
@@ -92,6 +109,7 @@ class KernelSVM:
         C: float = 1.0,
         max_iter: int = 1000,
         tol: float = 1e-4,
+        normalize_kernel: bool = False,
         **kernel_kwargs: Any,
     ):
         """
@@ -100,29 +118,33 @@ class KernelSVM:
             C: Regularization parameter (larger = less regularization).
             max_iter: Maximum number of coordinate descent iterations.
             tol: Convergence tolerance for dual variable updates.
+            normalize_kernel: If True, applies cosine normalization to the Gram matrix.
             **kernel_kwargs: Additional parameters passed to the kernel function.
         """
         self.kernel_func = kernel_func
         self.C = C
         self.max_iter = max_iter
         self.tol = tol
+        self.normalize_kernel = normalize_kernel
         self.kernel_kwargs: Dict[str, Any] = kernel_kwargs
         self.alpha: Optional[np.ndarray] = None
         self.X_train: Optional[np.ndarray] = None
         self.classes_: Optional[np.ndarray] = None
+        self._train_kernel_diag: Optional[np.ndarray] = None
 
     def _fit_binary(self, K: np.ndarray, y: np.ndarray) -> np.ndarray:
         """Fits a binary SVM in dual form via coordinate descent."""
         n = len(y)
         alpha = np.zeros(n)
-        Ky = K * np.outer(y, y)
+        Ky = K * np.outer(y, y)  # Q[i,j] = y_i y_j K_ij
 
         for _ in range(self.max_iter):
             max_delta = 0.0
             for i in range(n):
-                # Gradient of dual w.r.t. alpha_i: 1 - y_i * sum_j alpha_j y_j K_ij
-                grad_i = 1.0 - y[i] * (Ky[i] @ alpha)
-                # Clipped coordinate update: alpha_i stays in [0, C]
+                # Gradient of dual w.r.t. alpha_i: 1 - sum_j Q[i,j] * alpha[j]
+                # = 1 - Ky[i] @ alpha  (Ky already encodes both y[i] and y[j])
+                grad_i = 1.0 - Ky[i] @ alpha
+                # Clipped coordinate ascent step: alpha_i stays in [0, C]
                 alpha_new = np.clip(alpha[i] + grad_i / (Ky[i, i] + 1e-8), 0.0, self.C)
                 max_delta = max(max_delta, abs(alpha_new - alpha[i]))
                 alpha[i] = alpha_new
@@ -145,6 +167,12 @@ class KernelSVM:
         n_classes = len(self.classes_)
 
         K = self.kernel_func(X, X, **self.kernel_kwargs)
+
+        if self.normalize_kernel:
+            diag = np.sqrt(np.diag(K))
+            self._train_kernel_diag = np.where(diag == 0, 1.0, diag)
+            K = K / np.outer(self._train_kernel_diag, self._train_kernel_diag)
+
         # Store dual variables: alpha_c[i] = signed dual for class c at point i
         self.alpha = np.zeros((n_samples, n_classes))
 
@@ -168,5 +196,12 @@ class KernelSVM:
             raise ValueError("Classifier must be fitted prior to predicting")
 
         K_test = self.kernel_func(X, self.X_train, **self.kernel_kwargs)
+
+        if self.normalize_kernel and self._train_kernel_diag is not None:
+            K_test_self = self.kernel_func(X, X, **self.kernel_kwargs)
+            test_diag = np.sqrt(np.diag(K_test_self))
+            test_diag = np.where(test_diag == 0, 1.0, test_diag)
+            K_test = K_test / np.outer(test_diag, self._train_kernel_diag)
+
         scores = K_test @ self.alpha
         return self.classes_[np.argmax(scores, axis=1)]

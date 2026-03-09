@@ -1,6 +1,8 @@
 import numpy as np
 
 from kernel_methods.kernels import (
+    color_hog_chi2_kernel,
+    color_hog_intersection_kernel,
     color_hog_polynomial_kernel,
     extract_color_hog_features,
     extract_hog_features,
@@ -141,5 +143,19 @@ def test_hog_chi2_and_intersection_kernels():
     assert np.all(K_chi2 > 0) and np.all(K_chi2 <= 1.0)
 
     K_int = hog_intersection_kernel(X1, X2, cell_size=4, n_bins=9)
+    assert K_int.shape == (3, 2)
+    assert np.all(K_int >= 0)
+
+
+def test_color_hog_chi2_and_intersection_kernels():
+    np.random.seed(0)
+    X1 = np.random.rand(3, 3072)
+    X2 = np.random.rand(2, 3072)
+
+    K_chi2 = color_hog_chi2_kernel(X1, X2, gamma=1.0, cell_size=4, n_bins=9)
+    assert K_chi2.shape == (3, 2)
+    assert np.all(K_chi2 > 0) and np.all(K_chi2 <= 1.0)
+
+    K_int = color_hog_intersection_kernel(X1, X2, cell_size=4, n_bins=9)
     assert K_int.shape == (3, 2)
     assert np.all(K_int >= 0)

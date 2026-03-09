@@ -377,6 +377,70 @@ def color_hog_polynomial_kernel(
     return (H1 @ H2.T + c) ** d
 
 
+def color_hog_chi2_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    gamma: float = 1.0,
+    **hog_kwargs,
+) -> np.ndarray:
+    """
+    Exponentiated chi-squared kernel on per-channel color HOG features.
+    Theoretically optimal for histogram-valued features; extends hog_chi2_kernel
+    to the full RGB color descriptor for richer gradient representations.
+
+    K(h1, h2) = exp(-gamma * sum_i (h1_i - h2_i)^2 / (h1_i + h2_i + eps))
+
+    Args:
+        X1: Flattened images of shape (n_samples_1, C*H*W)
+        X2: Flattened images of shape (n_samples_2, C*H*W)
+        gamma: Scaling factor for chi-squared distance
+        **hog_kwargs: Forwarded to extract_color_hog_features
+
+    Returns:
+        Gram matrix of shape (n_samples_1, n_samples_2)
+    """
+    H1 = extract_color_hog_features(X1, **hog_kwargs)
+    H2 = extract_color_hog_features(X2, **hog_kwargs)
+    N = H1.shape[0]
+    M = H2.shape[0]
+    K = np.zeros((N, M))
+    for i in range(N):
+        diff = H1[i] - H2  # (M, D)
+        sumh = H1[i] + H2 + 1e-10  # (M, D)
+        K[i] = np.exp(-gamma * np.sum(diff**2 / sumh, axis=1))
+    return K
+
+
+def color_hog_intersection_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    **hog_kwargs,
+) -> np.ndarray:
+    """
+    Histogram intersection kernel on per-channel color HOG features.
+    Non-parametric similarity measure that extends hog_intersection_kernel
+    to the full RGB color descriptor.
+
+    K(h1, h2) = sum_i min(h1_i, h2_i)
+
+    Args:
+        X1: Flattened images of shape (n_samples_1, C*H*W)
+        X2: Flattened images of shape (n_samples_2, C*H*W)
+        **hog_kwargs: Forwarded to extract_color_hog_features
+
+    Returns:
+        Gram matrix of shape (n_samples_1, n_samples_2)
+    """
+    H1 = extract_color_hog_features(X1, **hog_kwargs)
+    H2 = extract_color_hog_features(X2, **hog_kwargs)
+    N = H1.shape[0]
+    M = H2.shape[0]
+    K = np.zeros((N, M))
+    for i in range(N):
+        K[i] = np.sum(np.minimum(H1[i], H2), axis=1)
+    return K
+
+
 def hog_rbf_kernel(
     X1: np.ndarray, X2: np.ndarray, sigma: float = 1.0, **hog_kwargs
 ) -> np.ndarray:

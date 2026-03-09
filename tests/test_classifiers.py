@@ -57,7 +57,7 @@ def test_kernel_svm_multiclass():
         [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
     )
     y = np.array([0, 0, 1, 1, 2, 2])
-    svm = KernelSVM(kernel_func=linear_kernel, C=10.0, max_iter=200)
+    svm = KernelSVM(kernel_func=linear_kernel, C=10.0, max_iter=500, tol=1e-6)
     svm.fit(X, y)
     preds = svm.predict(X)
     assert preds.shape == (6,)
@@ -69,3 +69,33 @@ def test_kernel_svm_predict_unfit_raises():
     svm = KernelSVM()
     with pytest.raises(ValueError):
         svm.predict(np.array([[1.0, 2.0]]))
+
+
+def test_kernel_ridge_normalize_kernel():
+    """Verify normalize_kernel=True doesn't break predictions and outputs correct classes."""
+    X = np.array(
+        [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
+    )
+    y = np.array([0, 0, 1, 1, 2, 2])
+    clf = KernelRidgeClassifier(
+        kernel_func=linear_kernel, lambda_reg=0.001, normalize_kernel=True
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (6,)
+    assert set(preds).issubset({0, 1, 2})
+
+
+def test_kernel_svm_normalize_kernel():
+    """Verify KernelSVM with normalize_kernel=True runs without errors."""
+    X = np.array(
+        [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
+    )
+    y = np.array([0, 0, 1, 1, 2, 2])
+    svm = KernelSVM(
+        kernel_func=linear_kernel, C=10.0, max_iter=200, normalize_kernel=True
+    )
+    svm.fit(X, y)
+    preds = svm.predict(X)
+    assert preds.shape == (6,)
+    assert set(preds).issubset({0, 1, 2})

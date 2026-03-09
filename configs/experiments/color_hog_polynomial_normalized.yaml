@@ -1,0 +1,10 @@
+name: "Color HOG Poly d=5 Normalized Kernel Ridge"
+kernel_func: "color_hog_polynomial_kernel"
+kwargs:
+  lambda_reg: 0.00001
+  normalize_kernel: true
+  d: 5
+  c: 1.0
+  cell_size: 4
+  n_bins: 9
+  block_size: 2

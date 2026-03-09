@@ -53,8 +53,8 @@ With HOG descriptors $h(x) \\in \\mathbb{R}^D$, we define kernels in feature spa
 
 - **Polynomial:** $K(x, x') = (h(x)^T h(x') + c)^d$ — captures higher-order interactions between gradient bins. Best result: **color HOG polynomial** with $d=5$, $\\lambda = 10^{-5}$ achieving **56.4%** validation accuracy.
 - **RBF:** $K(x, x') = \\exp\\left(-\\frac{|h(x) - h(x')|^2}{2\\sigma^2}\\right)$ — works much better on HOG features (low-dimensional, well-separated) than on raw pixels.
-- **Chi-squared:** $K(x, x') = \\exp\\left(-\\gamma \\sum_i \\frac{(h_i(x) - h_i(x'))^2}{h_i(x) + h_i(x')}\\right)$ — theoretically optimal for histogram-valued features, exploiting the distributional nature of HOG bins.
-- **Histogram intersection:** $K(x, x') = \\sum_i \\min(h_i(x), h_i(x'))$ — non-parametric similarity between histograms.
+- **Chi-squared:** $K(x, x') = \\exp\\left(-\\gamma \\sum_i \\frac{(h_i(x) - h_i(x'))^2}{h_i(x) + h_i(x') + \\varepsilon}\\right)$ — theoretically optimal for histogram-valued features, exploiting the distributional nature of HOG bins. Implemented for both grayscale and **per-channel color HOG** (`color_hog_chi2_kernel`).
+- **Histogram intersection:** $K(x, x') = \\sum_i \\min(h_i(x), h_i(x'))$ — non-parametric similarity between histograms. Also available as a **color HOG** variant (`color_hog_intersection_kernel`), which leverages the richer per-channel descriptor.
 
 ### Kernel Normalization (Cosine)
 
@@ -63,9 +63,40 @@ $$\\tilde{K}(x, x') = \\frac{K(x, x')}{\\sqrt{K(x,x) \\cdot K(x',x')}}$$
 
 This is equivalent to projecting feature maps to the unit sphere, ensuring $\\tilde{K}(x,x) = 1$.
 
+**Implementation:** both `KernelRidgeClassifier` and `KernelSVM` accept a `normalize_kernel=True` flag. During `fit`, the training Gram matrix diagonal is stored; during `predict`, the test self-kernel diagonal is computed to apply full cosine normalization:
+$$\\tilde{K}\_\\text{test}[i,j] = \\frac{K\_\\text{test}[i,j]}{\\sqrt{K(x_i, x_i) \\cdot K(x_j, x_j)}}$$
+
 ## 4. Combined Kernels (Multiple Kernel Learning)
 
 Different kernels capture complementary aspects (shape, texture, spatial structure). We combine them via weighted sums:
 $$K\_\\text{comb}(x, x') = \\sum_i w_i K_i(x, x')$$
 
 This remains a valid (positive semi-definite) kernel as long as all $w_i \\geq 0$. The YAML experiment configs allow systematic search over kernel combinations and weight allocations.
+
+**Multi-scale HOG:** A key combination strategy is to mix color HOG descriptors computed at different cell sizes (e.g., $2 \\times 2$, $4 \\times 4$, $8 \\times 8$ pixels). Finer cells encode local edges and textures; coarser cells capture broader structural patterns. Example config: `combined_color_hog_3scale.yaml` (weights 0.5 / 0.3 / 0.2).
+
+## 5. Classifier Choice: Ridge vs. SVM
+
+**Kernel Ridge Regression** minimizes a squared loss, which spreads influence uniformly over all training points. **Kernel SVM** instead minimizes hinge loss, which is zero for correctly-classified points far from the boundary — focusing capacity on *support vectors* near the decision boundary. For classification tasks (where only the sign of the score matters), hinge loss is theoretically better aligned.
+
+Both classifiers are accessible via the `classifier:` field in any YAML experiment config:
+
+```yaml
+classifier: "svm"   # or "ridge" (default)
+```
+
+## 6. Data Augmentation
+
+For kernel methods, larger training sets directly reduce generalization error since the Gram matrix grows. Horizontal flips are the simplest label-preserving augmentation for natural images: CIFAR-10 categories (airplanes, cars, etc.) are symmetric under left–right reflection.
+
+**Implementation:** `augment_with_flips(X, y)` in `data.py` reshapes the flat $(N, C \\cdot H \\cdot W)$ array to $(N, C, H, W)$, reverses the width axis, and concatenates back:
+$$X\_\\text{aug} = [X ; \\text{flip}(X)], \\quad y\_\\text{aug} = [y ; y]$$
+
+Enabled in `evaluate.py` via `--augment` and applied by default in `start.py`.
+
+## 7. Cross-Validation Strategy
+
+A single 80/20 split is fast but variance-prone — one unlucky split can mislead hyperparameter selection by ±1–2%. $k$-fold cross-validation partitions the full training set into $k$ folds, trains on $k-1$ folds and validates on the remaining one, cycling through all $k$ configurations:
+$$\\text{CV}\_k = \\frac{1}{k}\\sum\_{i=1}^k \\text{acc}(f\_{-i}, \\text{fold}\_i)$$
+
+Run via `--kfold 5` in `evaluate.py`. The mean and standard deviation across folds are reported to surface overfitting risks.
