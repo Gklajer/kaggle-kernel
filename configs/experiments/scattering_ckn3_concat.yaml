@@ -1,0 +1,27 @@
+name: "Scattering+CKN3 Concat Poly d=3"
+kernel_func: "scattering_ckn_concat_kernel"
+kwargs:
+  lambda_reg: 0.00001
+  d: 3
+  c: 1.0
+  w_scat: 0.3
+  J: 2
+  L: 8
+  n_layers: 3
+  patch_size_1: 3
+  stride_1: 1
+  n_components_1: 256
+  sigma_1: 0.6
+  pool_size_1: 2
+  patch_size_2: 3
+  stride_2: 1
+  n_components_2: 512
+  sigma_2: 0.6
+  pool_size_2: 2
+  patch_size_3: 3
+  stride_3: 1
+  n_components_3: 512
+  sigma_3: 0.6
+  n_patches_fit: 50000
+  batch_size: 10000
+  seed: 42

@@ -2,7 +2,12 @@
 
 import numpy as np
 
-from kernel_methods.data import ZCAWhitening, augment_with_flips
+from kernel_methods.data import (
+    ZCAWhitening,
+    augment_color_jitter,
+    augment_with_crops,
+    augment_with_flips,
+)
 
 
 def test_augment_with_flips_doubles_dataset():
@@ -45,3 +50,45 @@ def test_zca_whitening():
     # Covariance of whitened data should be approximately identity
     cov = (X_w - X_w.mean(axis=0)).T @ (X_w - X_w.mean(axis=0)) / X_w.shape[0]
     np.testing.assert_allclose(cov, np.eye(20), atol=1e-3)
+
+
+def test_augment_with_crops_output_shape():
+    """augment_with_crops should produce (1 + n_crops) * N samples."""
+    X = np.random.rand(10, 3072)
+    y = np.arange(10)
+    X_aug, y_aug = augment_with_crops(X, y, n_crops=3, crop_size=28)
+    assert X_aug.shape == (40, 3072)
+    assert y_aug.shape == (40,)
+    # Original samples are preserved at the start
+    np.testing.assert_array_equal(X_aug[:10], X)
+    np.testing.assert_array_equal(y_aug[:10], y)
+
+
+def test_augment_with_crops_preserves_labels():
+    """Labels should repeat for each crop set."""
+    X = np.random.rand(5, 3072)
+    y = np.array([0, 1, 2, 3, 4])
+    _, y_aug = augment_with_crops(X, y, n_crops=2, crop_size=28)
+    np.testing.assert_array_equal(y_aug[:5], y)
+    np.testing.assert_array_equal(y_aug[5:10], y)
+    np.testing.assert_array_equal(y_aug[10:15], y)
+
+
+def test_augment_color_jitter_output_shape():
+    """augment_color_jitter should double the dataset."""
+    X = np.random.rand(10, 3072)
+    y = np.arange(10)
+    X_aug, y_aug = augment_color_jitter(X, y, brightness=0.2, contrast=0.2)
+    assert X_aug.shape == (20, 3072)
+    assert y_aug.shape == (20,)
+    # Original samples preserved at start
+    np.testing.assert_array_equal(X_aug[:10], X)
+
+
+def test_augment_color_jitter_values_clipped():
+    """Jittered pixel values should remain in [0, max] range."""
+    X = np.random.rand(8, 3072)
+    y = np.zeros(8)
+    X_aug, _ = augment_color_jitter(X, y, brightness=0.5, contrast=0.5)
+    assert X_aug.min() >= 0.0
+    assert X_aug.max() <= 1.0 + 1e-10

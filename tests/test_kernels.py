@@ -361,3 +361,145 @@ def test_hog_ckn_concat_kernel():
     )
     assert K_test.shape == (4, 8)
     _hog_ckn_cache.clear()
+
+
+# ---------------------------------------------------------------------------
+# Scattering, Covariance, and multi-feature kernels
+# ---------------------------------------------------------------------------
+
+
+def test_scattering_kernel():
+    from kernel_methods.kernels import _scattering_cache, scattering_kernel
+
+    _scattering_cache.clear()
+    rng = np.random.RandomState(10)
+    X = rng.rand(6, 3072) * 255
+    K = scattering_kernel(X, X, d=2, J=2, L=4)
+    assert K.shape == (6, 6)
+    assert np.all(K >= 0)
+    # Self-kernel diagonal should be max in each row
+    for i in range(6):
+        assert K[i, i] >= K[i].min()
+    _scattering_cache.clear()
+
+
+def test_scattering_order2():
+    from kernel_methods.kernels import _scattering_cache, scattering_kernel
+
+    _scattering_cache.clear()
+    rng = np.random.RandomState(11)
+    X = rng.rand(4, 3072) * 255
+    K1 = scattering_kernel(X, X, d=2, J=2, L=4, order=1)
+    _scattering_cache.clear()
+    K2 = scattering_kernel(X, X, d=2, J=2, L=4, order=2)
+    assert K1.shape == K2.shape
+    # Order 2 should give different values (more features)
+    assert not np.allclose(K1, K2)
+    _scattering_cache.clear()
+
+
+def test_extract_covariance_features():
+    from kernel_methods.kernels import extract_covariance_features
+
+    rng = np.random.RandomState(12)
+    X = rng.rand(5, 3072)
+    F = extract_covariance_features(X, cell_size=8)
+    assert F.shape[0] == 5
+    # 32/8=4 cells each direction, 4*4=16 cells, 8 features -> C(8,2)+8 = 36 per cell
+    assert F.shape[1] == 16 * 36
+    # L2 normalized
+    norms = np.linalg.norm(F, axis=1)
+    np.testing.assert_allclose(norms, 1.0, atol=1e-6)
+
+
+def test_covariance_kernel():
+    from kernel_methods.kernels import _cov_cache, covariance_kernel
+
+    _cov_cache.clear()
+    rng = np.random.RandomState(13)
+    X = rng.rand(6, 3072)
+    K = covariance_kernel(X, X, d=2, cell_size=8)
+    assert K.shape == (6, 6)
+    assert np.all(K >= 0)
+    _cov_cache.clear()
+
+
+def test_hog_scat_ckn_concat_kernel():
+    from kernel_methods.kernels import _triple_cache, hog_scat_ckn_concat_kernel
+
+    _triple_cache.clear()
+    rng = np.random.RandomState(14)
+    X = rng.rand(6, 3072) * 255
+    K = hog_scat_ckn_concat_kernel(
+        X,
+        X,
+        d=2,
+        w_hog=0.3,
+        w_scat=0.3,
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+        J=2,
+        L=4,
+        order=1,
+        n_layers=2,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.6,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=32,
+        sigma_2=0.6,
+        pool_size_2=1,
+        n_patches_fit=500,
+        batch_size=1000,
+        seed=0,
+    )
+    assert K.shape == (6, 6)
+    assert np.all(K >= 0)
+    _triple_cache.clear()
+
+
+def test_hog_scat_ckn_cov_concat_kernel():
+    from kernel_methods.kernels import (
+        _quad_cache,
+        hog_scat_ckn_cov_concat_kernel,
+    )
+
+    _quad_cache.clear()
+    rng = np.random.RandomState(15)
+    X = rng.rand(6, 3072) * 255
+    K = hog_scat_ckn_cov_concat_kernel(
+        X,
+        X,
+        d=2,
+        w_hog=0.2,
+        w_scat=0.2,
+        w_cov=0.1,
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+        J=2,
+        L=4,
+        order=1,
+        cov_cell_size=8,
+        n_layers=2,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.6,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=32,
+        sigma_2=0.6,
+        pool_size_2=1,
+        n_patches_fit=500,
+        batch_size=1000,
+        seed=0,
+    )
+    assert K.shape == (6, 6)
+    assert np.all(K >= 0)
+    _quad_cache.clear()

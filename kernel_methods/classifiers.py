@@ -1,6 +1,6 @@
 """Base classifier implementations utilizing kernel operators."""
 
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 import scipy.linalg
@@ -328,8 +328,17 @@ class FisherVectorClassifier:
             y_onehot[y == c, i] = 1.0
 
         D = FVs.shape[1]
-        A = FVs.T @ FVs + (self.lambda_reg * n_samples) * np.eye(D)
-        self.W = scipy.linalg.solve(A, FVs.T @ y_onehot, assume_a="pos")
+        if D <= n_samples:
+            # Primal form: solve (F^T F + λnI_D) W = F^T Y — O(D²N + D³)
+            A = FVs.T @ FVs + (self.lambda_reg * n_samples) * np.eye(D)
+            self.W = scipy.linalg.solve(A, FVs.T @ y_onehot, assume_a="pos")
+            self._solve_mode = "primal"
+        else:
+            # Dual form: solve (F F^T + λnI_N) α = Y, then W = F^T α — O(N²D + N³)
+            G = FVs @ FVs.T + (self.lambda_reg * n_samples) * np.eye(n_samples)
+            alpha = scipy.linalg.solve(G, y_onehot, assume_a="pos")
+            self.W = FVs.T @ alpha
+            self._solve_mode = "dual"
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Predicts class labels for test images."""
@@ -502,8 +511,15 @@ class RFFRidgeClassifier:
             y_onehot[y == c, i] = 1.0
 
         D = Z.shape[1]
-        A = Z.T @ Z + (self.lambda_reg * n_samples) * np.eye(D)
-        self.W = scipy.linalg.solve(A, Z.T @ y_onehot, assume_a="pos")
+        if D <= n_samples:
+            # Primal form: (Z^T Z + λnI_D) W = Z^T Y
+            A = Z.T @ Z + (self.lambda_reg * n_samples) * np.eye(D)
+            self.W = scipy.linalg.solve(A, Z.T @ y_onehot, assume_a="pos")
+        else:
+            # Dual form: (Z Z^T + λnI_N) α = Y, then W = Z^T α
+            G = Z @ Z.T + (self.lambda_reg * n_samples) * np.eye(n_samples)
+            alpha = scipy.linalg.solve(G, y_onehot, assume_a="pos")
+            self.W = Z.T @ alpha
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Predicts class labels using RFF-transformed features."""
@@ -513,4 +529,148 @@ class RFFRidgeClassifier:
         features = self._extract_base_features(X)
         Z = self._rff_transform(features, fit=False)
         scores = Z @ self.W
+        return self.classes_[np.argmax(scores, axis=1)]
+
+
+class MKLRidgeClassifier:
+    """Multiple Kernel Learning Ridge Classifier.
+
+    Learns optimal convex combination weights for a set of pre-computed kernel
+    (Gram) matrices using SimpleMKL-style gradient descent on the kernel weights,
+    with ridge regression as the inner solver.
+
+    The weight update follows the projected gradient on the simplex:
+        η_m ← η_m - lr * ∂L/∂η_m, then project onto the probability simplex.
+    The gradient ∂L/∂η_m = -trace(α α^T K_m) for each kernel m.
+    """
+
+    def __init__(
+        self,
+        lambda_reg: float = 1e-5,
+        lr: float = 0.01,
+        n_iter: int = 20,
+        normalize_kernels: bool = True,
+    ):
+        self.lambda_reg = lambda_reg
+        self.lr = lr
+        self.n_iter = n_iter
+        self.normalize_kernels = normalize_kernels
+        self.weights_: Optional[np.ndarray] = None
+        self.alpha: Optional[np.ndarray] = None
+        self.classes_: Optional[np.ndarray] = None
+
+    @staticmethod
+    def _cosine_normalize(K: np.ndarray) -> tuple:
+        """Cosine-normalize a Gram matrix so that K(x,x) = 1.
+
+        Returns (K_normalized, diag_sqrt) for reuse on test matrices.
+        """
+        diag = np.sqrt(np.diag(K))
+        diag = np.where(diag == 0, 1.0, diag)
+        return K / np.outer(diag, diag), diag
+
+    @staticmethod
+    def _cosine_normalize_test(
+        K_test: np.ndarray, train_diag: np.ndarray
+    ) -> np.ndarray:
+        """Normalize a test Gram matrix using stored training diagonals.
+
+        For a test matrix K(x_test, x_train), normalize columns by training
+        diag and rows by test self-kernel estimates.
+        """
+        # Approximate test diagonal: use row norms of K_test relative to train
+        # For cosine normalization, we need K(x_test, x_test) which we don't have.
+        # Instead, normalize only columns (training side) for consistent scale.
+        return K_test / train_diag[None, :]
+
+    @staticmethod
+    def _project_simplex(v: np.ndarray) -> np.ndarray:
+        """Projects vector v onto the probability simplex (Duchi et al. 2008)."""
+        n = len(v)
+        u = np.sort(v)[::-1]
+        cssv = np.cumsum(u) - 1.0
+        rho = np.nonzero(u * np.arange(1, n + 1) > cssv)[0][-1]
+        theta = cssv[rho] / (rho + 1.0)
+        return np.maximum(v - theta, 0.0)
+
+    def fit(
+        self,
+        K_list_train: List[np.ndarray],
+        y: np.ndarray,
+    ) -> None:
+        """Fit the MKL classifier on pre-computed training Gram matrices.
+
+        Args:
+            K_list_train: List of M Gram matrices, each (n_train, n_train).
+            y: Label array (n_train,).
+        """
+        self.classes_ = np.unique(y)
+        n = K_list_train[0].shape[0]
+        M = len(K_list_train)
+        n_classes = len(self.classes_)
+
+        # Optionally cosine-normalize each kernel
+        self._train_diags: list = []
+        if self.normalize_kernels:
+            normed = []
+            for K in K_list_train:
+                K_n, d = self._cosine_normalize(K)
+                normed.append(K_n)
+                self._train_diags.append(d)
+            K_list_train = normed
+        self._K_train_list = K_list_train
+
+        # One-hot encode labels
+        Y = np.full((n, n_classes), -1.0)
+        for i, c in enumerate(self.classes_):
+            Y[y == c, i] = 1.0
+
+        # Initialize uniform weights
+        eta = np.ones(M) / M
+
+        for _ in range(self.n_iter):
+            # Combined kernel
+            K_comb = sum(eta[m] * K_list_train[m] for m in range(M))
+            reg = K_comb + (self.lambda_reg * n) * np.eye(n)
+            alpha = scipy.linalg.solve(reg, Y, assume_a="pos")
+
+            # Gradient w.r.t. each kernel weight
+            # ∂L/∂η_m = -trace(alpha @ alpha.T @ K_m) = -sum(alpha * (K_m @ alpha))
+            grad = np.array(
+                [-np.sum(alpha * (K_list_train[m] @ alpha)) for m in range(M)]
+            )
+            # Normalize gradient to prevent scale-driven collapse
+            grad_norm = np.linalg.norm(grad)
+            if grad_norm > 0:
+                grad = grad / grad_norm
+            eta = self._project_simplex(eta - self.lr * grad)
+            # Avoid degenerate zero weights
+            eta = np.maximum(eta, 1e-8)
+            eta /= eta.sum()
+
+        self.weights_ = eta
+        self.alpha = alpha
+
+    def predict_from_grams(self, K_list_test: List[np.ndarray]) -> np.ndarray:
+        """Predict using pre-computed test Gram matrices.
+
+        Args:
+            K_list_test: List of M Gram matrices, each (n_test, n_train).
+
+        Returns:
+            Predicted labels (n_test,).
+        """
+        if self.alpha is None or self.weights_ is None or self.classes_ is None:
+            raise ValueError("Classifier must be fitted prior to predicting")
+
+        # Normalize test Grams using stored training diagonals
+        if self.normalize_kernels and self._train_diags:
+            K_list_test = [
+                self._cosine_normalize_test(K, d)
+                for K, d in zip(K_list_test, self._train_diags)
+            ]
+
+        M = len(K_list_test)
+        K_comb = sum(self.weights_[m] * K_list_test[m] for m in range(M))
+        scores = K_comb @ self.alpha
         return self.classes_[np.argmax(scores, axis=1)]

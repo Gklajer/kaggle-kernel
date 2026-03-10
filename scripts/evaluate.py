@@ -11,24 +11,36 @@ from kernel_methods.classifiers import (
     FisherVectorHOGClassifier,
     KernelRidgeClassifier,
     KernelSVM,
+    MKLRidgeClassifier,
     RFFRidgeClassifier,
 )
-from kernel_methods.data import augment_with_flips, load_features, load_labels
+from kernel_methods.data import (
+    augment_color_jitter,
+    augment_with_crops,
+    augment_with_flips,
+    load_features,
+    load_labels,
+)
 from kernel_methods.kernels import (
     ckn_kernel,
     color_hog_chi2_kernel,
     color_hog_intersection_kernel,
     color_hog_polynomial_kernel,
+    covariance_kernel,
     hog_chi2_kernel,
-    hog_intersection_kernel,
     hog_ckn_concat_kernel,
+    hog_intersection_kernel,
     hog_polynomial_kernel,
     hog_rbf_kernel,
+    hog_scat_ckn_concat_kernel,
+    hog_scat_ckn_cov_concat_kernel,
     linear_kernel,
     patch_matching_rbf_kernel,
     patch_polynomial_kernel,
     patch_rbf_kernel,
     rbf_kernel,
+    scattering_ckn_concat_kernel,
+    scattering_kernel,
 )
 
 KERNEL_MAP = {
@@ -46,6 +58,11 @@ KERNEL_MAP = {
     "color_hog_intersection_kernel": color_hog_intersection_kernel,
     "ckn_kernel": ckn_kernel,
     "hog_ckn_concat_kernel": hog_ckn_concat_kernel,
+    "scattering_kernel": scattering_kernel,
+    "scattering_ckn_concat_kernel": scattering_ckn_concat_kernel,
+    "hog_scat_ckn_concat_kernel": hog_scat_ckn_concat_kernel,
+    "covariance_kernel": covariance_kernel,
+    "hog_scat_ckn_cov_concat_kernel": hog_scat_ckn_cov_concat_kernel,
 }
 
 CLASSIFIER_MAP = {
@@ -54,6 +71,7 @@ CLASSIFIER_MAP = {
     "fisher_vector": FisherVectorClassifier,
     "fisher_vector_hog": FisherVectorHOGClassifier,
     "rff": RFFRidgeClassifier,
+    "mkl": MKLRidgeClassifier,
 }
 
 
@@ -67,12 +85,16 @@ class ExperimentRunner:
         split_ratio: float = 0.8,
         seed: int = 42,
         augment: bool = False,
+        augment_crops: bool = False,
+        augment_jitter: bool = False,
     ):
         self.data_path_X = data_path_X
         self.data_path_Y = data_path_Y
         self.split_ratio = split_ratio
         self.seed = seed
         self.augment = augment
+        self.augment_crops = augment_crops
+        self.augment_jitter = augment_jitter
         self.X_train = None
         self.X_val = None
         self.y_train = None
@@ -99,6 +121,18 @@ class ExperimentRunner:
             X_train_raw, y_train_raw = augment_with_flips(X_train_raw, y_train_raw)
             print("Augmented training set with horizontal flips.")
 
+        if self.augment_crops:
+            X_train_raw, y_train_raw = augment_with_crops(
+                X_train_raw, y_train_raw, n_crops=3, crop_size=28, seed=self.seed
+            )
+            print("Augmented training set with random crops.")
+
+        if self.augment_jitter:
+            X_train_raw, y_train_raw = augment_color_jitter(
+                X_train_raw, y_train_raw, brightness=0.15, contrast=0.15, seed=self.seed
+            )
+            print("Augmented training set with color jitter.")
+
         self.X_train, self.y_train = X_train_raw, y_train_raw
         self.X_full, self.y_full = Xtr, Ytr
         print(
@@ -124,6 +158,11 @@ class ExperimentRunner:
     ) -> float:
         """Runs a single experiment with the specified kernel and hyperparameters."""
         print(f"\n--- Running Experiment: {name} ---")
+
+        # MKL needs special handling: compute individual Gram matrices
+        if classifier_cls is MKLRidgeClassifier:
+            return self._run_mkl_experiment(name, kwargs)
+
         if kernel_func is not None:
             clf = classifier_cls(kernel_func=kernel_func, **kwargs)
         else:
@@ -134,6 +173,41 @@ class ExperimentRunner:
 
         print("2. Predicting...")
         preds = clf.predict(self.X_val)
+        acc = np.mean(preds == self.y_val)
+        print(f"{name} Local Validation Accuracy: {acc:.4f}")
+
+        self.results[name] = acc
+        return acc
+
+    def _run_mkl_experiment(self, name: str, kwargs: Dict[str, Any]) -> float:
+        """Runs an MKL experiment computing individual feature Gram matrices."""
+        from kernel_methods.kernels import compute_individual_grams
+
+        mkl_kwargs = {
+            k: v
+            for k, v in kwargs.items()
+            if k in ("lambda_reg", "lr", "n_iter", "normalize_kernels")
+        }
+        gram_kwargs = {k: v for k, v in kwargs.items() if k not in mkl_kwargs}
+
+        print("1. Computing individual Gram matrices (train)...")
+        K_train_list = compute_individual_grams(
+            self.X_train, self.X_train, **gram_kwargs
+        )
+        print(
+            f"   {len(K_train_list)} kernels: shapes {[K.shape for K in K_train_list]}"
+        )
+
+        print("2. Fitting MKL...")
+        clf = MKLRidgeClassifier(**mkl_kwargs)
+        clf.fit(K_train_list, self.y_train)
+        print(f"   Learned weights: {clf.weights_}")
+
+        print("3. Computing individual Gram matrices (test)...")
+        K_test_list = compute_individual_grams(self.X_val, self.X_train, **gram_kwargs)
+
+        print("4. Predicting...")
+        preds = clf.predict_from_grams(K_test_list)
         acc = np.mean(preds == self.y_val)
         print(f"{name} Local Validation Accuracy: {acc:.4f}")
 
@@ -170,6 +244,12 @@ class ExperimentRunner:
 
             if self.augment:
                 X_tr, y_tr = augment_with_flips(X_tr, y_tr)
+            if self.augment_crops:
+                X_tr, y_tr = augment_with_crops(
+                    X_tr, y_tr, n_crops=3, crop_size=28, seed=self.seed
+                )
+            if self.augment_jitter:
+                X_tr, y_tr = augment_color_jitter(X_tr, y_tr, seed=self.seed)
 
             if kernel_func is not None:
                 clf = classifier_cls(kernel_func=kernel_func, **kwargs)
@@ -211,11 +291,16 @@ class ExperimentRunner:
         return KERNEL_MAP[k_name], None
 
     def run_all(self, experiments: List[Dict[str, Any]], kfold: int = 0) -> None:
-        """Executes a list of experiments sequentially."""
+        """Executes a list of experiments sequentially, expanding sweeps."""
         if self.X_train is None:
             self.load_and_split_data()
 
+        expanded = []
         for exp in experiments:
+            swept = self._expand_sweep(exp)
+            expanded.extend(swept)
+
+        for exp in expanded:
             kernel_func, err = self._resolve_kernel(exp)
             if err:
                 print(f"Skipping {exp.get('name')}: {err}")
@@ -245,7 +330,43 @@ class ExperimentRunner:
 
         print("\n=== Final Results Summary ===")
         for name, acc in sorted(self.results.items(), key=lambda x: x[1], reverse=True):
-            print(f"{name:<30}: {acc:.4f}")
+            print(f"{name:<50}: {acc:.4f}")
+
+    @staticmethod
+    def _expand_sweep(exp: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Expands a config with a 'sweep' section into multiple experiments.
+
+        The sweep section maps kwarg names to lists of values. All combinations
+        (Cartesian product) are generated.
+
+        Example YAML:
+            sweep:
+              w_hog: [0.1, 0.2, 0.3, 0.4]
+              d: [3, 5]
+        """
+        sweep = exp.get("sweep")
+        if not sweep:
+            return [exp]
+
+        import itertools
+
+        keys = list(sweep.keys())
+        value_lists = [
+            sweep[k] if isinstance(sweep[k], list) else [sweep[k]] for k in keys
+        ]
+
+        expanded = []
+        for combo in itertools.product(*value_lists):
+            new_exp = {k: v for k, v in exp.items() if k != "sweep"}
+            new_kwargs = dict(new_exp.get("kwargs", {}))
+            sweep_label = ", ".join(f"{k}={v}" for k, v in zip(keys, combo))
+            for k, v in zip(keys, combo):
+                new_kwargs[k] = v
+            new_exp["kwargs"] = new_kwargs
+            new_exp["name"] = f"{exp.get('name', 'sweep')} [{sweep_label}]"
+            expanded.append(new_exp)
+
+        return expanded
 
 
 def main():
@@ -275,6 +396,16 @@ def main():
         "--augment",
         action="store_true",
         help="Augment training data with horizontal flips before fitting.",
+    )
+    parser.add_argument(
+        "--augment-crops",
+        action="store_true",
+        help="Augment training data with random crops.",
+    )
+    parser.add_argument(
+        "--augment-jitter",
+        action="store_true",
+        help="Augment training data with color jitter (brightness/contrast).",
     )
     parser.add_argument(
         "--kfold",
@@ -325,6 +456,8 @@ def main():
         data_path_X=args.data_x,
         data_path_Y=args.data_y,
         augment=args.augment,
+        augment_crops=args.augment_crops,
+        augment_jitter=args.augment_jitter,
     )
 
     runner.run_all(experiments, kfold=args.kfold)

@@ -144,6 +144,68 @@ $$K\_{\\text{concat}}(x, x') = (f(x)^T f(x') + c_0)^d.$$
 
 This feature-level fusion is stronger than Gram-level averaging because the polynomial kernel can model cross-interactions between HOG and CKN coordinates. The best observed setting used $w\_{\\text{hog}} = 0.3$, degree $d=5$, $\\sigma_1 = \\sigma_2 = 0.6$, and $\\lambda = 10^{-5}$, reaching roughly $63.2%-63.5%$ validation accuracy.
 
-## 10. Current Outcome
+## 10. Wavelet Scattering Transform
 
-As of 2026-03-09, the final submitted **HOG + CKN feature concatenation** model reached **0.6150** on the public Kaggle leaderboard, placing **Gary KLAJER** at **rank 10**. The public leader is currently at **0.6850**, so the remaining gap is about **7 points**, which is too large to close with minor hyperparameter tweaks alone; the next improvements will likely need stronger data augmentation, better feature fusion, or a more discriminative local representation.
+To complement the gradient-based (HOG) and learned (CKN) features, we implemented a **scattering transform** using Gabor wavelets. The scattering transform computes a cascade of wavelet modulus operations that are provably stable to small deformations — a property that neither HOG nor CKN guarantee.
+
+### Architecture
+
+Given an image $x$, Gabor filters $\\psi\_{j,\\ell}$ at $J$ scales and $L$ orientations define:
+
+- **Zero-order:** $S_0 x = x * \\phi$ (spatial average)
+- **First-order:** $S_1 x\_{j,\\ell} = |x * \\psi\_{j,\\ell}| * \\phi$ (wavelet modulus + pooling)
+- **Second-order:** $S_2 x\_{j_1, \\ell_1, j_2, \\ell_2} = ||x * \\psi\_{j_1,\\ell_1}| * \\psi\_{j_2,\\ell_2}| * \\phi$ (cascaded, $j_2 > j_1$)
+
+First-order coefficients capture edges and textures at multiple scales; second-order coefficients recover inter-scale correlations lost by the modulus. The implementation uses FFT-based convolution for efficiency and processes images in configurable batches.
+
+With $J=2, L=8$: first-order produces ~7683 features per image; enabling `order=2` adds second-order coefficients for ~19971 total.
+
+### Standalone Performance
+
+Scattering features alone with a polynomial kernel achieved ~55.6% validation accuracy — below HOG but capturing orthogonal information (multi-scale oscillatory patterns vs. gradient histograms).
+
+## 11. Covariance Descriptors
+
+We implemented **local covariance descriptors** that capture second-order statistics of pixel-level features within spatial cells.
+
+For each cell, we compute a feature vector at each pixel containing $[I_r, I_g, I_b, |I_x|, |I_y|, |I\_{xx}|, |I\_{yy}|, \\sqrt{I_x^2 + I_y^2}]$ (8 features), then extract the upper triangle of the $8 \\times 8$ covariance matrix, producing 36 values per cell.
+
+This captures color-gradient correlations and texture interactions that HOG, scattering, and CKN each miss — for example, the covariance between blue channel intensity and horizontal gradient magnitude distinguishes sky from water in a way that gradient histograms alone cannot.
+
+## 12. Multi-Feature Concatenation
+
+### Triple Concat: HOG + Scattering + CKN
+
+The breakthrough came from concatenating three complementary feature families before applying a polynomial kernel:
+$$f(x) = [w\_{\\text{hog}} h(x) ; w\_{\\text{scat}} s(x) ; w\_{\\text{ckn}} c(x)]$$
+$$K(x, x') = (f(x)^T f(x') + c_0)^d$$
+
+The polynomial kernel on the concatenated vector captures cross-interactions between gradient, wavelet, and learned features. Best result: $w\_{\\text{hog}}=0.05, w\_{\\text{scat}}=0.10, d=3$ with 2-layer CKN — achieving **67.0% validation accuracy**, a +3.5pp improvement over HOG+CKN alone.
+
+Note: 3-layer CKN + scattering exceeds memory, but 2-layer CKN + scattering works well and outperforms 3-layer CKN alone.
+
+### Quad Concat: HOG + Scattering + Covariance + CKN
+
+Extends the triple concat with covariance descriptors, adding a fourth independent feature stream that captures second-order local statistics.
+
+## 13. Multiple Kernel Learning (MKL)
+
+Instead of manually tuning feature concatenation weights, we implemented **SimpleMKL-style gradient descent** for automatic weight learning. Given $M$ base kernels $K_1, \\dots, K_M$, MKL learns a convex combination:
+$$K\_{\\text{MKL}} = \\sum\_{m=1}^M \\eta_m K_m, \\quad \\eta_m \\geq 0, \\quad \\sum_m \\eta_m = 1$$
+
+The weights are updated by projected gradient descent on the probability simplex:
+$$\\eta_m \\leftarrow \\eta_m - \\text{lr} \\cdot \\frac{\\partial L}{\\partial \\eta_m}$$
+where $\\frac{\\partial L}{\\partial \\eta_m} = -\\text{tr}(\\alpha \\alpha^T K_m)$ for ridge regression.
+
+Each base kernel is cosine-normalized ($K(x,x) = 1$) before combination to ensure comparable scales. The system computes individual Gram matrices for HOG, scattering, covariance, and CKN features, then lets MKL discover the optimal blend automatically.
+
+## 14. Current Outcome
+
+As of the latest experiments, the **quad concat HOG + Scattering(J=3) + Covariance + CKN** model reaches **70.1%** local validation accuracy with weights $w\_{\\text{hog}}=0.05$, $w\_{\\text{scat}}=0.08$, $w\_{\\text{cov}}=0.05$ (CKN gets the remaining $0.82$). On the public leaderboard this achieves **69.4%**, placing **#1** out of 22 teams (2nd place: 68.5%).
+
+Key findings from ablations:
+
+- Second-order scattering (order=2) hurts performance (67.8% vs 70.1%) — too many features for the sample size causes overfitting.
+- Larger CKN layer-2 (768 components vs 512) provides no gain (69.5%).
+- MKL-based automatic weight learning is impractical at scale ($50 \\times 8000^2$ linear solves). Feature-level concatenation with tuned weights outperforms.
+- The optimal weighting strongly favors CKN features, with small but significant contributions from scattering and covariance descriptors.

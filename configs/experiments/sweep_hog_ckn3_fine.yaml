@@ -1,0 +1,29 @@
+name: "HOG+CKN3 fine sweep"
+kernel_func: "hog_ckn_concat_kernel"
+sweep:
+  w_hog: [0.02, 0.05, 0.08, 0.1, 0.12, 0.15]
+  d: [2, 3, 4]
+kwargs:
+  lambda_reg: 0.00001
+  c: 1.0
+  cell_size: 4
+  n_bins: 9
+  block_size: 2
+  n_layers: 3
+  patch_size_1: 3
+  stride_1: 1
+  n_components_1: 256
+  sigma_1: 0.6
+  pool_size_1: 2
+  patch_size_2: 3
+  stride_2: 1
+  n_components_2: 512
+  sigma_2: 0.6
+  pool_size_2: 2
+  patch_size_3: 3
+  stride_3: 1
+  n_components_3: 512
+  sigma_3: 0.6
+  n_patches_fit: 50000
+  batch_size: 10000
+  seed: 42

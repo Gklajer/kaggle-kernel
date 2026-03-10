@@ -1,0 +1,30 @@
+name: "Quad J=3 CKN L2=768 d=3"
+kernel_func: "hog_scat_ckn_cov_concat_kernel"
+kwargs:
+  lambda_reg: 0.00001
+  d: 3
+  c: 1.0
+  w_hog: 0.05
+  w_scat: 0.08
+  w_cov: 0.05
+  cell_size: 4
+  n_bins: 9
+  block_size: 2
+  J: 3
+  L: 8
+  order: 1
+  cov_cell_size: 8
+  n_layers: 2
+  patch_size_1: 3
+  stride_1: 1
+  n_components_1: 256
+  sigma_1: 0.6
+  pool_size_1: 2
+  patch_size_2: 3
+  stride_2: 1
+  n_components_2: 768
+  sigma_2: 0.6
+  pool_size_2: 2
+  n_patches_fit: 50000
+  batch_size: 50000
+  seed: 42

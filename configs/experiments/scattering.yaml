@@ -1,0 +1,8 @@
+name: "Scattering Transform Poly d=3"
+kernel_func: "scattering_kernel"
+kwargs:
+  lambda_reg: 0.00001
+  d: 3
+  c: 1.0
+  J: 2
+  L: 8

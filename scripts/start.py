@@ -5,7 +5,7 @@ import yaml
 
 from kernel_methods.classifiers import KernelRidgeClassifier
 from kernel_methods.data import augment_with_flips, load_features, load_labels
-from kernel_methods.kernels import hog_ckn_concat_kernel
+from kernel_methods.kernels import hog_scat_ckn_cov_concat_kernel
 
 
 def main() -> None:
@@ -30,16 +30,16 @@ def main() -> None:
     print(f"Training set after augmentation: {Xtr.shape}")
 
     # Load kwargs for best performing model
-    config_path = "configs/experiments/hog_ckn_concat.yaml"
+    config_path = "configs/experiments/hog_scat_j3_ckn_cov_concat.yaml"
     print(f"Loading config from {config_path}")
     with open(config_path, "r") as f:
         config = yaml.safe_load(f)
 
     kwargs = config.get("kwargs", {})
 
-    print("Initializing KernelRidgeClassifier with hog_ckn_concat_kernel")
+    print("Initializing KernelRidgeClassifier with hog_scat_ckn_cov_concat_kernel")
     classifier = KernelRidgeClassifier(
-        kernel_func=hog_ckn_concat_kernel,
+        kernel_func=hog_scat_ckn_cov_concat_kernel,
         **kwargs,
     )
 

@@ -547,6 +547,820 @@ def hog_intersection_kernel(
     return K
 
 
+def extract_scattering_features(
+    X: np.ndarray,
+    image_shape: tuple = (3, 32, 32),
+    J: int = 2,
+    L: int = 8,
+    order: int = 1,
+    scat_batch_size: int = 1000,
+) -> np.ndarray:
+    """Extracts scattering transform features using Gabor-like wavelets.
+
+    Implements a scattering transform up to the given order:
+      S0 = |x| (low-pass)
+      S1 = |x * psi_j1| * phi  (first-order coefficients)
+      S2 = ||x * psi_j1| * psi_j2| * phi  (second-order, j2 > j1, if order>=2)
+
+    Processes images in mini-batches for memory efficiency.
+
+    Args:
+        X: Flattened images (n_samples, C*H*W)
+        image_shape: (C, H, W)
+        J: Number of dyadic scales (2^1 to 2^J)
+        L: Number of orientations
+        order: Scattering order (1 or 2). Order 1 is fast; order 2 adds detail.
+        scat_batch_size: Process this many images at a time
+
+    Returns:
+        Scattering features (n_samples, D_scat), L2-normalized
+    """
+    C, H, W = image_shape
+    images = X.reshape(-1, C, H, W)
+    N = images.shape[0]
+
+    # Pre-compute filter FFTs once
+    filters = _build_gabor_filters(H, W, J, L)
+    filter_ffts = [np.fft.fft2(f) for f in filters]
+
+    # Process in batches to control memory
+    all_features = []
+    for start in range(0, N, scat_batch_size):
+        end = min(start + scat_batch_size, N)
+        batch = images[start:end]
+        batch_coeffs = _scattering_batch(batch, filter_ffts, J, L, C, H, W, order)
+        all_features.append(batch_coeffs)
+
+    features = np.concatenate(all_features, axis=0)
+    norms = np.linalg.norm(features, axis=1, keepdims=True)
+    norms = np.maximum(norms, 1e-8)
+    return features / norms
+
+
+def _scattering_batch(
+    images: np.ndarray,
+    filter_ffts: list,
+    J: int,
+    L: int,
+    C: int,
+    H: int,
+    W: int,
+    order: int,
+) -> np.ndarray:
+    """Compute scattering coefficients for a batch of images."""
+    N = images.shape[0]
+    all_coeffs = []
+
+    for ch in range(C):
+        channel = images[:, ch, :, :]  # (N, H, W)
+        channel_fft = np.fft.fft2(channel)
+
+        # Zero-order
+        s0 = channel.mean(axis=(1, 2))
+        all_coeffs.append(s0[:, None])
+
+        # First-order
+        first_order_mods = []
+        for j in range(J):
+            for ell in range(L):
+                filt_fft = filter_ffts[j * L + ell]
+                conv = np.fft.ifft2(channel_fft * filt_fft[None, :, :])
+                modulus = np.abs(conv)
+                if order >= 2:
+                    first_order_mods.append((j, modulus))
+                pool_size = min(2 ** (j + 1), H)
+                pooled = _avg_pool_2d(modulus, pool_size)
+                all_coeffs.append(pooled.reshape(N, -1))
+
+        # Second-order (only if requested and J > 1)
+        if order >= 2:
+            for j1, mod1 in first_order_mods:
+                mod1_fft = np.fft.fft2(mod1)
+                for j2 in range(j1 + 1, J):
+                    for ell2 in range(L):
+                        filt_fft2 = filter_ffts[j2 * L + ell2]
+                        conv2 = np.fft.ifft2(mod1_fft * filt_fft2[None, :, :])
+                        modulus2 = np.abs(conv2)
+                        pool_size = min(2 ** (j2 + 1), H)
+                        pooled2 = _avg_pool_2d(modulus2, pool_size)
+                        all_coeffs.append(pooled2.reshape(N, -1))
+
+    return np.concatenate(all_coeffs, axis=1)
+
+
+def _build_gabor_filters(H: int, W: int, J: int, L: int) -> list:
+    """Builds a bank of Gabor wavelet filters at J scales and L orientations.
+
+    Returns a list of J*L complex arrays of shape (H, W).
+    """
+    filters = []
+    for j in range(J):
+        sigma = 2.0 ** (j + 1) * 0.8
+        freq = 1.0 / (2.0 ** (j + 1))
+        for ell in range(L):
+            theta = np.pi * ell / L
+            # Gabor in spatial domain
+            cy, cx = H // 2, W // 2
+            y, x = np.mgrid[-cy : H - cy, -cx : W - cx].astype(np.float64)
+            # Rotate coordinates
+            xr = x * np.cos(theta) + y * np.sin(theta)
+            yr = -x * np.sin(theta) + y * np.cos(theta)
+            # Gabor = Gaussian envelope * complex sinusoid
+            gaussian = np.exp(-(xr**2 + yr**2) / (2.0 * sigma**2))
+            sinusoid = np.exp(2j * np.pi * freq * xr)
+            gabor = gaussian * sinusoid
+            # Subtract mean to make it a true wavelet (zero DC)
+            gabor -= gabor.mean()
+            filters.append(gabor)
+    return filters
+
+
+def _fft_convolve_batch(images: np.ndarray, filt: np.ndarray) -> np.ndarray:
+    """FFT-based convolution of a batch of 2D images with a single filter.
+
+    Args:
+        images: (N, H, W) real array
+        filt: (H, W) complex filter
+
+    Returns:
+        (N, H, W) complex convolution result
+    """
+    filt_fft = np.fft.fft2(filt)[None, :, :]  # (1, H, W)
+    img_fft = np.fft.fft2(images)  # (N, H, W)
+    return np.fft.ifft2(img_fft * filt_fft)
+
+
+def _avg_pool_2d(x: np.ndarray, pool_size: int) -> np.ndarray:
+    """Average pools a batch of 2D arrays by pool_size.
+
+    Args:
+        x: (N, H, W) array
+        pool_size: pooling factor
+
+    Returns:
+        (N, H//pool_size, W//pool_size) array
+    """
+    N, H, W = x.shape
+    ph = H // pool_size
+    pw = W // pool_size
+    # Trim to exact multiple
+    x = x[:, : ph * pool_size, : pw * pool_size]
+    return x.reshape(N, ph, pool_size, pw, pool_size).mean(axis=(2, 4))
+
+
+def extract_covariance_features(
+    X: np.ndarray,
+    image_shape: tuple = (3, 32, 32),
+    cell_size: int = 8,
+) -> np.ndarray:
+    """Extracts covariance descriptor features from images.
+
+    For each spatial cell, computes a feature vector at each pixel containing:
+    [I_r, I_g, I_b, |Ix|, |Iy|, |Ixx|, |Iyy|, sqrt(Ix^2+Iy^2)].
+    Then computes the upper triangle of the covariance matrix of these features
+    within each cell, and concatenates across cells.
+
+    This captures second-order statistics of local appearance — texture, gradient
+    correlations, and color-gradient interactions that HOG and scattering miss.
+
+    Args:
+        X: Flattened images (n_samples, C*H*W)
+        image_shape: (C, H, W)
+        cell_size: Spatial cell size for local covariance computation
+
+    Returns:
+        Covariance features (n_samples, D_cov), L2-normalized
+    """
+    C, H, W = image_shape
+    images = X.reshape(-1, C, H, W)
+    N = images.shape[0]
+
+    # Build per-pixel feature maps: [R, G, B, |Ix|, |Iy|, |Ixx|, |Iyy|, mag]
+    gray = images.mean(axis=1)  # (N, H, W)
+    Ix = np.zeros_like(gray)
+    Iy = np.zeros_like(gray)
+    Ix[:, :, 1:-1] = (gray[:, :, 2:] - gray[:, :, :-2]) / 2.0
+    Iy[:, 1:-1, :] = (gray[:, 2:, :] - gray[:, :-2, :]) / 2.0
+    Ixx = np.zeros_like(gray)
+    Iyy = np.zeros_like(gray)
+    Ixx[:, :, 1:-1] = gray[:, :, 2:] - 2 * gray[:, :, 1:-1] + gray[:, :, :-2]
+    Iyy[:, 1:-1, :] = gray[:, 2:, :] - 2 * gray[:, 1:-1, :] + gray[:, :-2, :]
+    mag = np.sqrt(Ix**2 + Iy**2)
+
+    # Stack: (N, 8, H, W) — 3 color + 5 gradient features
+    feat_maps = np.stack(
+        [
+            images[:, 0],
+            images[:, 1],
+            images[:, 2],
+            np.abs(Ix),
+            np.abs(Iy),
+            np.abs(Ixx),
+            np.abs(Iyy),
+            mag,
+        ],
+        axis=1,
+    )  # (N, 8, H, W)
+    n_feat = feat_maps.shape[1]
+
+    n_cells_h = H // cell_size
+    n_cells_w = W // cell_size
+    # Upper triangle indices for 8×8 covariance = 36 values per cell
+    triu_idx = np.triu_indices(n_feat)
+    n_cov = len(triu_idx[0])
+
+    all_cov = np.zeros((N, n_cells_h * n_cells_w * n_cov))
+
+    for r in range(n_cells_h):
+        for c_idx in range(n_cells_w):
+            r0, r1 = r * cell_size, (r + 1) * cell_size
+            c0, c1 = c_idx * cell_size, (c_idx + 1) * cell_size
+            # (N, n_feat, cell_size*cell_size)
+            patch = feat_maps[:, :, r0:r1, c0:c1].reshape(N, n_feat, -1)
+            # Covariance: (N, n_feat, n_feat)
+            mean = patch.mean(axis=2, keepdims=True)
+            centered = patch - mean
+            cov = np.einsum("nip,njp->nij", centered, centered) / (cell_size**2 - 1)
+            # Extract upper triangle
+            idx = (r * n_cells_w + c_idx) * n_cov
+            all_cov[:, idx : idx + n_cov] = cov[:, triu_idx[0], triu_idx[1]]
+
+    # L2 normalize
+    norms = np.linalg.norm(all_cov, axis=1, keepdims=True)
+    norms = np.maximum(norms, 1e-8)
+    return all_cov / norms
+
+
+_scattering_cache: dict = {}
+
+
+def scattering_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    d: int = 3,
+    c: float = 1.0,
+    J: int = 2,
+    L: int = 8,
+    order: int = 1,
+    lambda_reg: float = 1e-5,
+    **kwargs,
+) -> np.ndarray:
+    """Polynomial kernel on scattering transform features.
+
+    Args:
+        X1, X2: Flattened images
+        d: Polynomial degree
+        c: Inhomogeneous bias
+        J: Scattering scales
+        L: Scattering orientations
+        order: Scattering order (1 or 2)
+        lambda_reg: Unused here (consumed by classifier)
+
+    Returns:
+        Gram matrix (n1, n2)
+    """
+    cache_key = (id(X2), J, L, order)
+    if cache_key in _scattering_cache:
+        S2 = _scattering_cache[cache_key]
+    else:
+        S2 = extract_scattering_features(X2, J=J, L=L, order=order)
+        _scattering_cache.clear()
+        _scattering_cache[cache_key] = S2
+
+    if X1 is X2:
+        S1 = S2
+    else:
+        S1 = extract_scattering_features(X1, J=J, L=L, order=order)
+
+    return (S1 @ S2.T + c) ** d
+
+
+_scat_ckn_cache: dict = {}
+
+
+def scattering_ckn_concat_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    d: int = 3,
+    c: float = 1.0,
+    w_scat: float = 0.3,
+    J: int = 2,
+    L: int = 8,
+    order: int = 1,
+    lambda_reg: float = 1e-5,
+    n_layers: int = 3,
+    patch_size_1: int = 3,
+    stride_1: int = 1,
+    n_components_1: int = 256,
+    sigma_1: float = 0.6,
+    pool_size_1: int = 2,
+    patch_size_2: int = 3,
+    stride_2: int = 1,
+    n_components_2: int = 512,
+    sigma_2: float = 0.6,
+    pool_size_2: int = 2,
+    patch_size_3: int = 3,
+    stride_3: int = 1,
+    n_components_3: int = 512,
+    sigma_3: float = 0.6,
+    n_patches_fit: int = 50000,
+    batch_size: int = 10000,
+    seed: int = 42,
+) -> np.ndarray:
+    """Polynomial kernel on concatenated [scattering, CKN] features.
+
+    Args:
+        w_scat: Weight for scattering features (CKN weight = 1 - w_scat)
+        Other args: See scattering_kernel and ckn_kernel
+
+    Returns:
+        Gram matrix (n1, n2)
+    """
+    w_ckn = 1.0 - w_scat
+    cache_key = (
+        id(X2),
+        J,
+        L,
+        order,
+        n_layers,
+        patch_size_1,
+        stride_1,
+        n_components_1,
+        sigma_1,
+        pool_size_1,
+        patch_size_2,
+        stride_2,
+        n_components_2,
+        sigma_2,
+        pool_size_2,
+        patch_size_3,
+        stride_3,
+        n_components_3,
+        sigma_3,
+        n_patches_fit,
+        seed,
+    )
+
+    if cache_key in _scat_ckn_cache:
+        extractor, S2, C2 = _scat_ckn_cache[cache_key]
+    else:
+        S2 = extract_scattering_features(X2, J=J, L=L, order=order)
+        extractor = CKNFeatureExtractor(
+            n_layers=n_layers,
+            patch_size_1=patch_size_1,
+            stride_1=stride_1,
+            n_components_1=n_components_1,
+            sigma_1=sigma_1,
+            pool_size_1=pool_size_1,
+            patch_size_2=patch_size_2,
+            stride_2=stride_2,
+            n_components_2=n_components_2,
+            sigma_2=sigma_2,
+            pool_size_2=pool_size_2,
+            patch_size_3=patch_size_3,
+            stride_3=stride_3,
+            n_components_3=n_components_3,
+            sigma_3=sigma_3,
+            n_patches_fit=n_patches_fit,
+            batch_size=batch_size,
+            seed=seed,
+        )
+        extractor.fit(X2)
+        C2 = extractor.transform(X2)
+        _scat_ckn_cache.clear()
+        _scat_ckn_cache[cache_key] = (extractor, S2, C2)
+
+    F2 = np.hstack([w_scat * S2, w_ckn * C2])
+
+    if X1 is X2:
+        F1 = F2
+    else:
+        S1 = extract_scattering_features(X1, J=J, L=L, order=order)
+        C1 = extractor.transform(X1)
+        F1 = np.hstack([w_scat * S1, w_ckn * C1])
+
+    return (F1 @ F2.T + c) ** d
+
+
+_triple_cache: dict = {}
+
+
+def hog_scat_ckn_concat_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    d: int = 3,
+    c: float = 1.0,
+    w_hog: float = 0.08,
+    w_scat: float = 0.15,
+    # HOG params
+    cell_size: int = 4,
+    n_bins: int = 9,
+    block_size: int = 2,
+    # Scattering params
+    J: int = 2,
+    L: int = 8,
+    order: int = 1,
+    lambda_reg: float = 1e-5,
+    n_layers: int = 3,
+    patch_size_1: int = 3,
+    stride_1: int = 1,
+    n_components_1: int = 256,
+    sigma_1: float = 0.6,
+    pool_size_1: int = 2,
+    patch_size_2: int = 3,
+    stride_2: int = 1,
+    n_components_2: int = 512,
+    sigma_2: float = 0.6,
+    pool_size_2: int = 2,
+    patch_size_3: int = 3,
+    stride_3: int = 1,
+    n_components_3: int = 512,
+    sigma_3: float = 0.6,
+    n_patches_fit: int = 50000,
+    batch_size: int = 10000,
+    seed: int = 42,
+) -> np.ndarray:
+    """Polynomial kernel on concatenated [HOG, Scattering, CKN] features.
+
+    Three complementary feature families:
+    - HOG: local gradient histograms (texture/edge orientation)
+    - Scattering: multi-scale wavelet moduli (stable to deformations)
+    - CKN: learned convolutional features (data-adaptive)
+
+    Args:
+        w_hog: Weight for HOG features
+        w_scat: Weight for scattering features
+        CKN weight = 1 - w_hog - w_scat
+
+    Returns:
+        Gram matrix (n1, n2)
+    """
+    w_ckn = 1.0 - w_hog - w_scat
+    cache_key = (
+        id(X2),
+        J,
+        L,
+        order,
+        cell_size,
+        n_bins,
+        block_size,
+        n_layers,
+        patch_size_1,
+        stride_1,
+        n_components_1,
+        sigma_1,
+        pool_size_1,
+        patch_size_2,
+        stride_2,
+        n_components_2,
+        sigma_2,
+        pool_size_2,
+        patch_size_3,
+        stride_3,
+        n_components_3,
+        sigma_3,
+        n_patches_fit,
+        seed,
+    )
+
+    if cache_key in _triple_cache:
+        extractor, H2_n, S2, C2 = _triple_cache[cache_key]
+    else:
+        # HOG
+        H2 = extract_color_hog_features(
+            X2, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        h2_norms = np.linalg.norm(H2, axis=1, keepdims=True)
+        H2_n = H2 / np.maximum(h2_norms, 1e-8)
+
+        # Scattering
+        S2 = extract_scattering_features(X2, J=J, L=L, order=order)
+
+        # CKN
+        extractor = CKNFeatureExtractor(
+            n_layers=n_layers,
+            patch_size_1=patch_size_1,
+            stride_1=stride_1,
+            n_components_1=n_components_1,
+            sigma_1=sigma_1,
+            pool_size_1=pool_size_1,
+            patch_size_2=patch_size_2,
+            stride_2=stride_2,
+            n_components_2=n_components_2,
+            sigma_2=sigma_2,
+            pool_size_2=pool_size_2,
+            patch_size_3=patch_size_3,
+            stride_3=stride_3,
+            n_components_3=n_components_3,
+            sigma_3=sigma_3,
+            n_patches_fit=n_patches_fit,
+            batch_size=batch_size,
+            seed=seed,
+        )
+        extractor.fit(X2)
+        C2 = extractor.transform(X2)
+
+        _triple_cache.clear()
+        _triple_cache[cache_key] = (extractor, H2_n, S2, C2)
+
+    F2 = np.hstack([w_hog * H2_n, w_scat * S2, w_ckn * C2])
+
+    if X1 is X2:
+        F1 = F2
+    else:
+        H1 = extract_color_hog_features(
+            X1, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        h1_norms = np.linalg.norm(H1, axis=1, keepdims=True)
+        H1_n = H1 / np.maximum(h1_norms, 1e-8)
+        S1 = extract_scattering_features(X1, J=J, L=L, order=order)
+        C1 = extractor.transform(X1)
+        F1 = np.hstack([w_hog * H1_n, w_scat * S1, w_ckn * C1])
+
+    return (F1 @ F2.T + c) ** d
+
+
+_cov_cache: dict = {}
+
+
+def covariance_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    d: int = 3,
+    c: float = 1.0,
+    cell_size: int = 8,
+) -> np.ndarray:
+    """Polynomial kernel on covariance descriptor features.
+
+    Args:
+        d: Polynomial degree
+        c: Polynomial bias
+        cell_size: Cell size for local covariance computation
+
+    Returns:
+        Gram matrix (n1, n2)
+    """
+    cache_key = (id(X2), cell_size)
+    if cache_key in _cov_cache:
+        V2 = _cov_cache[cache_key]
+    else:
+        V2 = extract_covariance_features(X2, cell_size=cell_size)
+        _cov_cache.clear()
+        _cov_cache[cache_key] = V2
+
+    if X1 is X2:
+        V1 = V2
+    else:
+        V1 = extract_covariance_features(X1, cell_size=cell_size)
+
+    return (V1 @ V2.T + c) ** d
+
+
+_quad_cache: dict = {}
+
+
+def hog_scat_ckn_cov_concat_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    d: int = 3,
+    c: float = 1.0,
+    w_hog: float = 0.05,
+    w_scat: float = 0.10,
+    w_cov: float = 0.05,
+    # HOG params
+    cell_size: int = 4,
+    n_bins: int = 9,
+    block_size: int = 2,
+    # Scattering params
+    J: int = 2,
+    L: int = 8,
+    order: int = 1,
+    # Covariance params
+    cov_cell_size: int = 8,
+    # CKN params
+    lambda_reg: float = 1e-5,
+    n_layers: int = 2,
+    patch_size_1: int = 3,
+    stride_1: int = 1,
+    n_components_1: int = 256,
+    sigma_1: float = 0.6,
+    pool_size_1: int = 2,
+    patch_size_2: int = 3,
+    stride_2: int = 1,
+    n_components_2: int = 512,
+    sigma_2: float = 0.6,
+    pool_size_2: int = 2,
+    patch_size_3: int = 3,
+    stride_3: int = 1,
+    n_components_3: int = 512,
+    sigma_3: float = 0.6,
+    n_patches_fit: int = 50000,
+    batch_size: int = 10000,
+    seed: int = 42,
+) -> np.ndarray:
+    """Polynomial kernel on concatenated [HOG, Scattering, Covariance, CKN].
+
+    Four complementary feature families:
+    - HOG: local gradient histograms (texture/edge orientation)
+    - Scattering: multi-scale wavelet moduli (stable to deformations)
+    - Covariance: second-order local statistics (color-gradient interactions)
+    - CKN: learned convolutional features (data-adaptive)
+
+    Args:
+        w_hog: Weight for HOG features
+        w_scat: Weight for scattering features
+        w_cov: Weight for covariance features
+        CKN weight = 1 - w_hog - w_scat - w_cov
+
+    Returns:
+        Gram matrix (n1, n2)
+    """
+    w_ckn = 1.0 - w_hog - w_scat - w_cov
+    cache_key = (
+        id(X2),
+        J,
+        L,
+        order,
+        cell_size,
+        n_bins,
+        block_size,
+        cov_cell_size,
+        n_layers,
+        patch_size_1,
+        stride_1,
+        n_components_1,
+        sigma_1,
+        pool_size_1,
+        patch_size_2,
+        stride_2,
+        n_components_2,
+        sigma_2,
+        pool_size_2,
+        patch_size_3,
+        stride_3,
+        n_components_3,
+        sigma_3,
+        n_patches_fit,
+        seed,
+    )
+
+    if cache_key in _quad_cache:
+        extractor, H2_n, S2, V2, C2 = _quad_cache[cache_key]
+    else:
+        H2 = extract_color_hog_features(
+            X2, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        h2_norms = np.linalg.norm(H2, axis=1, keepdims=True)
+        H2_n = H2 / np.maximum(h2_norms, 1e-8)
+
+        S2 = extract_scattering_features(X2, J=J, L=L, order=order)
+        V2 = extract_covariance_features(X2, cell_size=cov_cell_size)
+
+        extractor = CKNFeatureExtractor(
+            n_layers=n_layers,
+            patch_size_1=patch_size_1,
+            stride_1=stride_1,
+            n_components_1=n_components_1,
+            sigma_1=sigma_1,
+            pool_size_1=pool_size_1,
+            patch_size_2=patch_size_2,
+            stride_2=stride_2,
+            n_components_2=n_components_2,
+            sigma_2=sigma_2,
+            pool_size_2=pool_size_2,
+            patch_size_3=patch_size_3,
+            stride_3=stride_3,
+            n_components_3=n_components_3,
+            sigma_3=sigma_3,
+            n_patches_fit=n_patches_fit,
+            batch_size=batch_size,
+            seed=seed,
+        )
+        extractor.fit(X2)
+        C2 = extractor.transform(X2)
+
+        _quad_cache.clear()
+        _quad_cache[cache_key] = (extractor, H2_n, S2, V2, C2)
+
+    F2 = np.hstack([w_hog * H2_n, w_scat * S2, w_cov * V2, w_ckn * C2])
+
+    if X1 is X2:
+        F1 = F2
+    else:
+        H1 = extract_color_hog_features(
+            X1, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        h1_norms = np.linalg.norm(H1, axis=1, keepdims=True)
+        H1_n = H1 / np.maximum(h1_norms, 1e-8)
+        S1 = extract_scattering_features(X1, J=J, L=L, order=order)
+        V1 = extract_covariance_features(X1, cell_size=cov_cell_size)
+        C1 = extractor.transform(X1)
+        F1 = np.hstack([w_hog * H1_n, w_scat * S1, w_cov * V1, w_ckn * C1])
+
+    return (F1 @ F2.T + c) ** d
+
+
+def compute_individual_grams(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    cell_size: int = 4,
+    n_bins: int = 9,
+    block_size: int = 2,
+    J: int = 2,
+    L: int = 8,
+    cov_cell_size: int = 8,
+    n_layers: int = 2,
+    patch_size_1: int = 3,
+    stride_1: int = 1,
+    n_components_1: int = 256,
+    sigma_1: float = 0.6,
+    pool_size_1: int = 2,
+    patch_size_2: int = 3,
+    stride_2: int = 1,
+    n_components_2: int = 512,
+    sigma_2: float = 0.6,
+    pool_size_2: int = 2,
+    patch_size_3: int = 3,
+    stride_3: int = 1,
+    n_components_3: int = 512,
+    sigma_3: float = 0.6,
+    n_patches_fit: int = 50000,
+    batch_size: int = 10000,
+    seed: int = 42,
+) -> list:
+    """Compute individual cosine-normalized Gram matrices for MKL.
+
+    Computes 4 separate kernel matrices from HOG, Scattering, Covariance, and
+    CKN features using polynomial kernel (degree=3). Each is cosine-normalized
+    so K(x,x)=1, making them compatible for MKL weight learning.
+
+    Returns:
+        List of 4 Gram matrices [K_hog, K_scat, K_cov, K_ckn]
+    """
+
+    def _poly_gram(F1, F2, d=3, c=1.0):
+        K = (F1 @ F2.T + c) ** d
+        if F1 is F2:
+            diag_sq = np.sqrt(np.diag(K))
+            diag_sq = np.where(diag_sq == 0, 1.0, diag_sq)
+            return K / np.outer(diag_sq, diag_sq)
+        return K
+
+    # Extract features
+    H2 = extract_color_hog_features(
+        X2, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+    )
+    h2_n = np.linalg.norm(H2, axis=1, keepdims=True)
+    H2_n = H2 / np.maximum(h2_n, 1e-8)
+
+    S2 = extract_scattering_features(X2, J=J, L=L)
+    V2 = extract_covariance_features(X2, cell_size=cov_cell_size)
+
+    extractor = CKNFeatureExtractor(
+        n_layers=n_layers,
+        patch_size_1=patch_size_1,
+        stride_1=stride_1,
+        n_components_1=n_components_1,
+        sigma_1=sigma_1,
+        pool_size_1=pool_size_1,
+        patch_size_2=patch_size_2,
+        stride_2=stride_2,
+        n_components_2=n_components_2,
+        sigma_2=sigma_2,
+        pool_size_2=pool_size_2,
+        patch_size_3=patch_size_3,
+        stride_3=stride_3,
+        n_components_3=n_components_3,
+        sigma_3=sigma_3,
+        n_patches_fit=n_patches_fit,
+        batch_size=batch_size,
+        seed=seed,
+    )
+    extractor.fit(X2)
+    C2 = extractor.transform(X2)
+
+    is_same = X1 is X2
+    if not is_same:
+        H1 = extract_color_hog_features(
+            X1, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        h1_n = np.linalg.norm(H1, axis=1, keepdims=True)
+        H1_n = H1 / np.maximum(h1_n, 1e-8)
+        S1 = extract_scattering_features(X1, J=J, L=L)
+        V1 = extract_covariance_features(X1, cell_size=cov_cell_size)
+        C1 = extractor.transform(X1)
+    else:
+        H1_n, S1, V1, C1 = H2_n, S2, V2, C2
+
+    # Compute individual polynomial Gram matrices
+    grams = []
+    for F1, F2 in [(H1_n, H2_n), (S1, S2), (V1, V2), (C1, C2)]:
+        K = (F1 @ F2.T + 1.0) ** 3
+        grams.append(K)
+
+    return grams
+
+
 def combined_kernel(
     X1: np.ndarray,
     X2: np.ndarray,
@@ -646,7 +1460,7 @@ def _nystrom_transform(
     anchors: np.ndarray,
     W_half_inv: np.ndarray,
     sigma: float,
-    batch_size: int = 10000,
+    batch_size: int = 50000,
 ) -> np.ndarray:
     """Project patches onto the Nyström feature space in mini-batches.
 
@@ -662,10 +1476,20 @@ def _nystrom_transform(
     """
     P = patches.shape[0]
     n_comp = W_half_inv.shape[1]
+    # Precompute anchor squared norms once
+    anchor_sq = np.sum(anchors**2, axis=1)
+    inv_2sig2 = 1.0 / (2.0 * sigma**2)
     out = np.empty((P, n_comp), dtype=patches.dtype)
     for start in range(0, P, batch_size):
         end = min(start + batch_size, P)
-        K_xz = _gaussian_kernel_matrix(patches[start:end], anchors, sigma)
+        batch = patches[start:end]
+        sq = (
+            np.sum(batch**2, axis=1, keepdims=True)
+            + anchor_sq
+            - 2.0 * batch @ anchors.T
+        )
+        np.maximum(sq, 0.0, out=sq)
+        K_xz = np.exp(-sq * inv_2sig2)
         out[start:end] = K_xz @ W_half_inv
     return out
 
@@ -728,12 +1552,15 @@ def _spatial_pool(
 
 
 class CKNFeatureExtractor:
-    """Two-layer Convolutional Kernel Network feature extractor.
+    """Two- or three-layer Convolutional Kernel Network feature extractor.
 
     Layer 1: extract small patches from input images, project through Nyström
              approximation with Gaussian kernel, reshape to spatial maps, pool.
     Layer 2: extract patches from Layer 1 maps, project through second Nyström,
-             global average pool to produce final feature vectors.
+             pool spatially.
+    Layer 3 (optional): extract patches from Layer 2 maps, project through third
+             Nyström, global average pool to produce final feature vectors.
+             Enabled when ``n_layers=3``.
     """
 
     def __init__(
@@ -751,6 +1578,12 @@ class CKNFeatureExtractor:
         n_components_2: int = 256,
         sigma_2: float = 0.6,
         pool_size_2: int = 2,
+        # Layer 3 (optional — active when n_layers=3)
+        n_layers: int = 2,
+        patch_size_3: int = 3,
+        stride_3: int = 1,
+        n_components_3: int = 512,
+        sigma_3: float = 0.6,
         # Misc
         n_patches_fit: int = 50000,
         batch_size: int = 10000,
@@ -769,6 +1602,12 @@ class CKNFeatureExtractor:
         self.sigma_2 = sigma_2
         self.pool_size_2 = pool_size_2
 
+        self.n_layers = n_layers
+        self.patch_size_3 = patch_size_3
+        self.stride_3 = stride_3
+        self.n_components_3 = n_components_3
+        self.sigma_3 = sigma_3
+
         self.n_patches_fit = n_patches_fit
         self.batch_size = batch_size
         self.seed = seed
@@ -778,6 +1617,8 @@ class CKNFeatureExtractor:
         self._W_half_inv_1: Optional[np.ndarray] = None
         self._anchors_2: Optional[np.ndarray] = None
         self._W_half_inv_2: Optional[np.ndarray] = None
+        self._anchors_3: Optional[np.ndarray] = None
+        self._W_half_inv_3: Optional[np.ndarray] = None
 
     def _normalize_patches(self, patches: np.ndarray) -> np.ndarray:
         """L2-normalize each patch vector. Prevents scale dominance."""
@@ -846,6 +1687,32 @@ class CKNFeatureExtractor:
             fit_patches_2, self.n_components_2, self.sigma_2, seed=self.seed + 1
         )
 
+        # --- Layer 3 (optional) ---
+        if self.n_layers >= 3:
+            maps_l2 = self._forward_layer2(maps_l1)
+            _, (oh3, ow3) = _extract_patches_2d(
+                maps_l2[:1], self.patch_size_3, self.stride_3
+            )
+            n_patches_per_image_l3 = oh3 * ow3
+            n_img_needed_3 = min(
+                N, max(200, self.n_patches_fit // max(n_patches_per_image_l3, 1) + 1)
+            )
+            img_idx_3 = rng.choice(N, n_img_needed_3, replace=False)
+            sample_patches_3, _ = _extract_patches_2d(
+                maps_l2[img_idx_3], self.patch_size_3, self.stride_3
+            )
+            fit_patches_3 = self._normalize_patches(
+                sample_patches_3.reshape(-1, sample_patches_3.shape[-1])
+            )
+            if fit_patches_3.shape[0] > self.n_patches_fit:
+                idx = rng.choice(
+                    fit_patches_3.shape[0], self.n_patches_fit, replace=False
+                )
+                fit_patches_3 = fit_patches_3[idx]
+            self._anchors_3, self._W_half_inv_3 = _nystrom_fit(
+                fit_patches_3, self.n_components_3, self.sigma_3, seed=self.seed + 2
+            )
+
         return self
 
     def _forward_layer1(self, images: np.ndarray) -> np.ndarray:
@@ -888,30 +1755,24 @@ class CKNFeatureExtractor:
 
         return all_maps
 
-    def transform(self, X: np.ndarray) -> np.ndarray:
-        """Extract CKN features for a set of images.
+    def _forward_layer2(self, maps_l1: np.ndarray) -> np.ndarray:
+        """Run layer 2: patches from L1 maps -> Nyström -> reshape -> pool.
+
+        Used when n_layers=3 to produce spatial maps for layer 3 input.
 
         Args:
-            X: Flattened images (N, C*H*W)
+            maps_l1: (N, n_components_1, H1, W1)
 
         Returns:
-            Feature matrix (N, n_components_2)
+            Feature maps (N, n_components_2, H2, W2) after pooling.
         """
-        C, H, W = self.image_shape
-        images = X.reshape(-1, C, H, W).astype(np.float64)
-        if images.max() > 1.5:
-            images = images / 255.0
-
-        N = images.shape[0]
-
-        # Layer 1
-        maps_l1 = self._forward_layer1(images)
-
-        # Layer 2: patches -> Nyström -> global average pool (batched)
+        N = maps_l1.shape[0]
         _, (oh2, ow2) = _extract_patches_2d(
             maps_l1[:1], self.patch_size_2, self.stride_2
         )
-        features = np.empty((N, self.n_components_2))
+        pH2 = oh2 // self.pool_size_2
+        pW2 = ow2 // self.pool_size_2
+        all_maps = np.empty((N, self.n_components_2, pH2, pW2))
 
         chunk = max(1, self.batch_size // (oh2 * ow2))
         for start in range(0, N, chunk):
@@ -930,8 +1791,87 @@ class CKNFeatureExtractor:
                 batch_size=self.batch_size,
             )
             n_chunk = end - start
-            maps_l2 = projected2.reshape(n_chunk, oh2, ow2, self.n_components_2)
-            features[start:end] = maps_l2.mean(axis=(1, 2))
+            maps = projected2.reshape(n_chunk, oh2, ow2, self.n_components_2)
+            maps = maps.transpose(0, 3, 1, 2)
+            all_maps[start:end] = _spatial_pool(maps, self.pool_size_2)
+
+        return all_maps
+
+    def transform(self, X: np.ndarray) -> np.ndarray:
+        """Extract CKN features for a set of images.
+
+        Args:
+            X: Flattened images (N, C*H*W)
+
+        Returns:
+            Feature matrix (N, n_components_2) for 2-layer or
+            (N, n_components_3) for 3-layer CKN.
+        """
+        C, H, W = self.image_shape
+        images = X.reshape(-1, C, H, W).astype(np.float64)
+        if images.max() > 1.5:
+            images = images / 255.0
+
+        N = images.shape[0]
+
+        # Layer 1
+        maps_l1 = self._forward_layer1(images)
+
+        if self.n_layers >= 3:
+            # Layer 2: spatial pooling (not global avg)
+            maps_l2 = self._forward_layer2(maps_l1)
+
+            # Layer 3: patches -> Nyström -> global average pool (batched)
+            _, (oh3, ow3) = _extract_patches_2d(
+                maps_l2[:1], self.patch_size_3, self.stride_3
+            )
+            features = np.empty((N, self.n_components_3))
+
+            chunk = max(1, self.batch_size // max(oh3 * ow3, 1))
+            for start in range(0, N, chunk):
+                end = min(start + chunk, N)
+                patches_l3, _ = _extract_patches_2d(
+                    maps_l2[start:end], self.patch_size_3, self.stride_3
+                )
+                flat3 = self._normalize_patches(
+                    patches_l3.reshape(-1, patches_l3.shape[-1])
+                )
+                projected3 = _nystrom_transform(
+                    flat3,
+                    self._anchors_3,
+                    self._W_half_inv_3,
+                    self.sigma_3,
+                    batch_size=self.batch_size,
+                )
+                n_chunk = end - start
+                maps_l3 = projected3.reshape(n_chunk, oh3, ow3, self.n_components_3)
+                features[start:end] = maps_l3.mean(axis=(1, 2))
+        else:
+            # Layer 2: patches -> Nyström -> global average pool (batched)
+            _, (oh2, ow2) = _extract_patches_2d(
+                maps_l1[:1], self.patch_size_2, self.stride_2
+            )
+            features = np.empty((N, self.n_components_2))
+
+            chunk = max(1, self.batch_size // (oh2 * ow2))
+            for start in range(0, N, chunk):
+                end = min(start + chunk, N)
+                patches_l2, _ = _extract_patches_2d(
+                    maps_l1[start:end], self.patch_size_2, self.stride_2
+                )
+                flat2 = self._normalize_patches(
+                    patches_l2.reshape(-1, patches_l2.shape[-1])
+                )
+                projected2 = _nystrom_transform(
+                    flat2,
+                    self._anchors_2,
+                    self._W_half_inv_2,
+                    self.sigma_2,
+                    batch_size=self.batch_size,
+                )
+                n_chunk = end - start
+                maps_l2 = projected2.reshape(n_chunk, oh2, ow2, self.n_components_2)
+                features[start:end] = maps_l2.mean(axis=(1, 2))
 
         # L2 normalize final features
         norms = np.linalg.norm(features, axis=1, keepdims=True)
@@ -950,6 +1890,7 @@ def ckn_kernel(
     X2: np.ndarray,
     d: int = 3,
     c: float = 1.0,
+    n_layers: int = 2,
     patch_size_1: int = 3,
     stride_1: int = 1,
     n_components_1: int = 256,
@@ -960,11 +1901,15 @@ def ckn_kernel(
     n_components_2: int = 512,
     sigma_2: float = 1.2,
     pool_size_2: int = 2,
+    patch_size_3: int = 3,
+    stride_3: int = 1,
+    n_components_3: int = 512,
+    sigma_3: float = 0.6,
     n_patches_fit: int = 50000,
     batch_size: int = 10000,
     seed: int = 42,
 ) -> np.ndarray:
-    """Polynomial kernel on 2-layer CKN features.
+    """Polynomial kernel on CKN features (2- or 3-layer).
 
     Always fits the CKN on X2 (the reference / training set). Caches the
     fitted extractor and X2 features so that repeated calls with the same
@@ -975,18 +1920,39 @@ def ckn_kernel(
         X2: Reference images (n2, C*H*W) — CKN is always fitted on this set
         d: Polynomial degree
         c: Polynomial bias
+        n_layers: Number of CKN layers (2 or 3)
         (remaining): CKN architecture hyperparameters
 
     Returns:
         Gram matrix (n1, n2)
     """
-    # Cache key: id of the X2 array object
-    cache_key = id(X2)
+    # Cache key includes architecture params so sweeps invalidate correctly
+    cache_key = (
+        id(X2),
+        n_layers,
+        patch_size_1,
+        stride_1,
+        n_components_1,
+        sigma_1,
+        pool_size_1,
+        patch_size_2,
+        stride_2,
+        n_components_2,
+        sigma_2,
+        pool_size_2,
+        patch_size_3,
+        stride_3,
+        n_components_3,
+        sigma_3,
+        n_patches_fit,
+        seed,
+    )
 
     if cache_key in _ckn_cache:
         extractor, F2 = _ckn_cache[cache_key]
     else:
         extractor = CKNFeatureExtractor(
+            n_layers=n_layers,
             patch_size_1=patch_size_1,
             stride_1=stride_1,
             n_components_1=n_components_1,
@@ -997,6 +1963,10 @@ def ckn_kernel(
             n_components_2=n_components_2,
             sigma_2=sigma_2,
             pool_size_2=pool_size_2,
+            patch_size_3=patch_size_3,
+            stride_3=stride_3,
+            n_components_3=n_components_3,
+            sigma_3=sigma_3,
             n_patches_fit=n_patches_fit,
             batch_size=batch_size,
             seed=seed,
@@ -1032,6 +2002,7 @@ def hog_ckn_concat_kernel(
     n_bins: int = 9,
     block_size: int = 2,
     # CKN params
+    n_layers: int = 2,
     patch_size_1: int = 3,
     stride_1: int = 1,
     n_components_1: int = 256,
@@ -1042,13 +2013,17 @@ def hog_ckn_concat_kernel(
     n_components_2: int = 512,
     sigma_2: float = 0.6,
     pool_size_2: int = 2,
+    patch_size_3: int = 3,
+    stride_3: int = 1,
+    n_components_3: int = 512,
+    sigma_3: float = 0.6,
     n_patches_fit: int = 50000,
     batch_size: int = 10000,
     seed: int = 42,
 ) -> np.ndarray:
     """Polynomial kernel on concatenated [w*HOG_norm, (1-w)*CKN] features.
 
-    Combines per-channel Color HOG descriptors with 2-layer CKN features
+    Combines per-channel Color HOG descriptors with 2- or 3-layer CKN features
     via weighted L2-normalized concatenation, then applies a polynomial kernel.
 
     CKN is always fitted on X2 (training set). Results are cached.
@@ -1059,15 +2034,39 @@ def hog_ckn_concat_kernel(
         d: Polynomial degree
         c: Polynomial bias
         w_hog: Weight for HOG features (CKN weight = 1 - w_hog)
+        n_layers: Number of CKN layers (2 or 3)
 
     Returns:
         Gram matrix (n1, n2)
     """
     w_ckn = 1.0 - w_hog
-    cache_key = id(X2)
+    # Cache key includes CKN architecture params so sweeps over sigma/n_components invalidate
+    cache_key = (
+        id(X2),
+        n_layers,
+        patch_size_1,
+        stride_1,
+        n_components_1,
+        sigma_1,
+        pool_size_1,
+        patch_size_2,
+        stride_2,
+        n_components_2,
+        sigma_2,
+        pool_size_2,
+        patch_size_3,
+        stride_3,
+        n_components_3,
+        sigma_3,
+        cell_size,
+        n_bins,
+        block_size,
+        n_patches_fit,
+        seed,
+    )
 
     if cache_key in _hog_ckn_cache:
-        extractor, F2 = _hog_ckn_cache[cache_key]
+        extractor, H2_n, C2 = _hog_ckn_cache[cache_key]
     else:
         # Extract and normalize HOG features for X2
         H2 = extract_color_hog_features(
@@ -1079,6 +2078,7 @@ def hog_ckn_concat_kernel(
 
         # Fit and transform CKN on X2
         extractor = CKNFeatureExtractor(
+            n_layers=n_layers,
             patch_size_1=patch_size_1,
             stride_1=stride_1,
             n_components_1=n_components_1,
@@ -1089,6 +2089,10 @@ def hog_ckn_concat_kernel(
             n_components_2=n_components_2,
             sigma_2=sigma_2,
             pool_size_2=pool_size_2,
+            patch_size_3=patch_size_3,
+            stride_3=stride_3,
+            n_components_3=n_components_3,
+            sigma_3=sigma_3,
             n_patches_fit=n_patches_fit,
             batch_size=batch_size,
             seed=seed,
@@ -1096,9 +2100,11 @@ def hog_ckn_concat_kernel(
         extractor.fit(X2)
         C2 = extractor.transform(X2)  # already L2-normalized
 
-        F2 = np.hstack([w_hog * H2_n, w_ckn * C2])
         _hog_ckn_cache.clear()
-        _hog_ckn_cache[cache_key] = (extractor, F2)
+        _hog_ckn_cache[cache_key] = (extractor, H2_n, C2)
+
+    # Combine with current w_hog (not cached, so sweep-safe)
+    F2 = np.hstack([w_hog * H2_n, w_ckn * C2])
 
     if X1 is X2:
         F1 = F2

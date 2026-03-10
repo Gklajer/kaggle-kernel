@@ -1,6 +1,7 @@
 """Tests for Fisher Vector pipeline: PCA, GMM, and Fisher encoding."""
 
 import numpy as np
+
 from kernel_methods.features import (
     apply_pca,
     fisher_vector_encode,
@@ -96,3 +97,54 @@ def test_fisher_vector_full_pipeline():
         fv = fisher_vector_encode(descs, weights, means, variances)
         assert fv.shape == (fv_dim,)
         assert np.isfinite(fv).all()
+
+
+def test_gmm_more_components_than_samples():
+    """GMM should handle K > N gracefully via extra random initialization."""
+    np.random.seed(0)
+    X = np.random.rand(5, 8)
+    weights, means, variances = fit_gmm(X, n_components=10, max_iter=10)
+    assert weights.shape == (10,)
+    assert means.shape == (10, 8)
+    np.testing.assert_allclose(weights.sum(), 1.0, atol=1e-5)
+    assert np.all(variances > 0)
+
+
+def test_gmm_single_component():
+    """GMM with K=1 should converge to sample mean and variance."""
+    np.random.seed(0)
+    X = np.random.rand(100, 4)
+    weights, means, variances = fit_gmm(X, n_components=1, max_iter=50)
+    assert weights.shape == (1,)
+    np.testing.assert_allclose(weights[0], 1.0, atol=1e-6)
+    np.testing.assert_allclose(means[0], X.mean(axis=0), atol=0.1)
+
+
+def test_fisher_vector_encode_batch_matches_single():
+    """Batch FV encoding should match single-image encoding."""
+    from kernel_methods.features import fisher_vector_encode_batch
+
+    np.random.seed(42)
+    K, D, T, N = 4, 8, 20, 5
+    patches = np.random.rand(N, T, D)
+    weights = np.ones(K) / K
+    means = np.random.rand(K, D)
+    variances = np.ones((K, D)) * 0.5
+
+    batch_fvs = fisher_vector_encode_batch(patches, weights, means, variances)
+    for i in range(N):
+        single_fv = fisher_vector_encode(patches[i], weights, means, variances)
+        np.testing.assert_allclose(batch_fvs[i], single_fv, atol=1e-10)
+
+
+def test_pca_preserves_variance_ordering():
+    """PCA components should capture decreasing variance."""
+    np.random.seed(0)
+    X = np.random.rand(200, 16)
+    mean, components = fit_pca(X, n_components=8)
+    centered = X - mean
+    projected = centered @ components.T
+    variances = np.var(projected, axis=0)
+    # Variance should be non-increasing across components
+    for i in range(len(variances) - 1):
+        assert variances[i] >= variances[i + 1] - 1e-10

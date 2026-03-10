@@ -41,6 +41,102 @@ def augment_with_flips(
     return np.concatenate([X, flipped], axis=0), np.concatenate([y, y], axis=0)
 
 
+def augment_with_crops(
+    X: np.ndarray,
+    y: np.ndarray,
+    n_crops: int = 5,
+    crop_size: int = 28,
+    image_shape: tuple = (3, 32, 32),
+    seed: int = 42,
+) -> tuple:
+    """Augments the dataset with random crops resized back to original size.
+
+    For each image, generates ``n_crops`` random crops of ``crop_size x crop_size``
+    then pads them back to the original H×W with zero-padding (centred).
+
+    Args:
+        X: Feature matrix (n_samples, C*H*W)
+        y: Labels (n_samples,)
+        n_crops: Number of random crops per image
+        crop_size: Side length of the random crop
+        image_shape: (C, H, W) layout
+        seed: Random seed
+
+    Returns:
+        (X_aug, y_aug): augmented arrays with (1 + n_crops)*n_samples rows
+    """
+    C, H, W = image_shape
+    rng = np.random.RandomState(seed)
+    images = X.reshape(-1, C, H, W)
+    N = images.shape[0]
+
+    max_y = H - crop_size
+    max_x = W - crop_size
+
+    all_augmented = [X]
+    all_labels = [y]
+
+    for _ in range(n_crops):
+        top = rng.randint(0, max_y + 1, size=N)
+        left = rng.randint(0, max_x + 1, size=N)
+        padded = np.zeros_like(images)
+        pad_y = (H - crop_size) // 2
+        pad_x = (W - crop_size) // 2
+        for i in range(N):
+            crop = images[
+                i, :, top[i] : top[i] + crop_size, left[i] : left[i] + crop_size
+            ]
+            padded[i, :, pad_y : pad_y + crop_size, pad_x : pad_x + crop_size] = crop
+        all_augmented.append(padded.reshape(N, -1))
+        all_labels.append(y)
+
+    return np.concatenate(all_augmented, axis=0), np.concatenate(all_labels, axis=0)
+
+
+def augment_color_jitter(
+    X: np.ndarray,
+    y: np.ndarray,
+    brightness: float = 0.2,
+    contrast: float = 0.2,
+    image_shape: tuple = (3, 32, 32),
+    seed: int = 42,
+) -> tuple:
+    """Augments the dataset with random brightness and contrast perturbations.
+
+    Args:
+        X: Feature matrix (n_samples, C*H*W), values assumed [0, 1] or [0, 255]
+        y: Labels (n_samples,)
+        brightness: Maximum brightness shift (fraction of range)
+        contrast: Maximum contrast scaling deviation from 1.0
+        image_shape: (C, H, W) layout
+        seed: Random seed
+
+    Returns:
+        (X_aug, y_aug): augmented (original + jittered) with 2*n_samples rows
+    """
+    rng = np.random.RandomState(seed)
+    C, H, W = image_shape
+    N = X.shape[0]
+    images = X.reshape(N, C, H, W).astype(np.float64)
+
+    is_byte = images.max() > 1.5
+    vmax = 255.0 if is_byte else 1.0
+
+    # Per-image random brightness shift and contrast scale
+    b_shift = rng.uniform(-brightness, brightness, size=(N, 1, 1, 1)) * vmax
+    c_scale = rng.uniform(1.0 - contrast, 1.0 + contrast, size=(N, 1, 1, 1))
+
+    # Per-image channel mean for contrast adjustment
+    means = images.mean(axis=(2, 3), keepdims=True)
+    jittered = c_scale * (images - means) + means + b_shift
+    jittered = np.clip(jittered, 0.0, vmax).reshape(N, -1)
+
+    return (
+        np.concatenate([X, jittered], axis=0),
+        np.concatenate([y, y], axis=0),
+    )
+
+
 class ZCAWhitening:
     """ZCA (Zero-phase Component Analysis) whitening transform.
 

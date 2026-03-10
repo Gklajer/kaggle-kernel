@@ -5,8 +5,10 @@ import pytest
 
 from kernel_methods.classifiers import (
     FisherVectorClassifier,
+    FisherVectorHOGClassifier,
     KernelRidgeClassifier,
     KernelSVM,
+    MKLRidgeClassifier,
     RFFRidgeClassifier,
 )
 from kernel_methods.kernels import linear_kernel, rbf_kernel
@@ -185,3 +187,101 @@ def test_fisher_vector_classifier_predict_unfit_raises():
     clf = FisherVectorClassifier()
     with pytest.raises(ValueError):
         clf.predict(np.array([[1.0] * 3072]))
+
+
+def test_fisher_vector_dual_solve_when_d_greater_than_n():
+    """Verify FV auto-selects dual form when feature dim exceeds sample count."""
+    np.random.seed(42)
+    X = np.random.rand(10, 3072)
+    y = np.array([0, 1, 0, 1, 0, 1, 0, 1, 0, 1])
+    clf = FisherVectorClassifier(
+        lambda_reg=0.01,
+        n_gmm_components=8,
+        n_pca_components=16,
+        patch_size=4,
+        patch_stride=8,
+        gmm_max_iter=10,
+    )
+    clf.fit(X, y)
+    # D = 2 * 8 * 16 = 256 > N=10 → should use dual
+    assert clf._solve_mode == "dual"
+    preds = clf.predict(X)
+    assert preds.shape == (10,)
+    assert set(preds).issubset({0, 1})
+
+
+def test_fisher_vector_hog_classifier_basic():
+    """Verify FisherVectorHOGClassifier fits and predicts on small image data."""
+    np.random.seed(42)
+    X = np.random.rand(20, 3072)
+    y = np.array([0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1])
+    clf = FisherVectorHOGClassifier(
+        lambda_reg=0.01,
+        n_gmm_components=4,
+        n_pca_components=8,
+        patch_size=4,
+        patch_stride=8,
+        gmm_max_iter=10,
+        poly_degree=2,
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (20,)
+    assert set(preds).issubset({0, 1, 2})
+
+
+def test_fisher_vector_hog_predict_unfit_raises():
+    """Validate exception if FisherVectorHOGClassifier predict is called before fit."""
+    clf = FisherVectorHOGClassifier()
+    with pytest.raises(ValueError):
+        clf.predict(np.array([[1.0] * 3072]))
+
+
+def test_mkl_ridge_classifier_basic():
+    """Verify MKLRidgeClassifier learns weights and predicts correctly."""
+    np.random.seed(42)
+    X = np.array(
+        [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
+    )
+    y = np.array([0, 0, 1, 1, 2, 2])
+
+    K_linear = linear_kernel(X, X)
+    K_rbf = rbf_kernel(X, X, sigma=5.0)
+
+    clf = MKLRidgeClassifier(lambda_reg=0.001, lr=0.1, n_iter=30)
+    clf.fit([K_linear, K_rbf], y)
+
+    assert clf.weights_ is not None
+    assert len(clf.weights_) == 2
+    np.testing.assert_allclose(clf.weights_.sum(), 1.0, atol=1e-6)
+
+    # Test prediction
+    K_linear_test = linear_kernel(X, X)
+    K_rbf_test = rbf_kernel(X, X, sigma=5.0)
+    preds = clf.predict_from_grams([K_linear_test, K_rbf_test])
+    assert preds.shape == (6,)
+    np.testing.assert_array_equal(preds, y)
+
+
+def test_mkl_ridge_predict_unfit_raises():
+    """Validate exception if MKLRidgeClassifier predict is called before fit."""
+    clf = MKLRidgeClassifier()
+    with pytest.raises(ValueError):
+        clf.predict_from_grams([np.eye(3)])
+
+
+def test_rff_dual_solve_when_d_greater_than_n():
+    """Verify RFF auto-selects dual form when feature dim exceeds sample count."""
+    X = np.array(
+        [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
+    )
+    y = np.array([0, 0, 1, 1, 2, 2])
+    # n_random_features=2048 >> n_samples=6 → should use dual
+    clf = RFFRidgeClassifier(sigma=1.0, n_random_features=2048, lambda_reg=0.001)
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (6,)
+    assert set(preds).issubset({0, 1, 2})

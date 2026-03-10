@@ -1,0 +1,7 @@
+name: "Covariance Descriptor d=3"
+kernel_func: "covariance_kernel"
+kwargs:
+  lambda_reg: 0.00001
+  d: 3
+  c: 1.0
+  cell_size: 8
