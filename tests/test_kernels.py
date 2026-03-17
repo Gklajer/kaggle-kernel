@@ -4,6 +4,7 @@ from kernel_methods.kernels import (
     CKNFeatureExtractor,
     _extract_patches_2d,
     _gaussian_kernel_matrix,
+    _normalized_polynomial_kernel_from_features,
     _nystrom_fit,
     _nystrom_transform,
     _spatial_pool,
@@ -19,6 +20,7 @@ from kernel_methods.kernels import (
     hog_intersection_kernel,
     hog_polynomial_kernel,
     hog_rbf_kernel,
+    late_fusion_hog_scat_cov_ckn_kernel,
     linear_kernel,
     make_combined_kernel,
     normalize_kernel,
@@ -111,6 +113,12 @@ def test_normalize_kernel():
     K_norm = normalize_kernel(K)
     # Diagonal should be 1
     np.testing.assert_allclose(np.diag(K_norm), np.ones(5), atol=1e-6)
+
+
+def test_normalized_polynomial_kernel_from_features():
+    F = np.array([[1.0, 0.0], [0.0, 2.0]])
+    K = _normalized_polynomial_kernel_from_features(F, F, d=2, c=1.0)
+    np.testing.assert_allclose(np.diag(K), np.ones(2), atol=1e-6)
 
 
 def test_make_combined_kernel():
@@ -361,6 +369,82 @@ def test_hog_ckn_concat_kernel():
     )
     assert K_test.shape == (4, 8)
     _hog_ckn_cache.clear()
+
+
+def test_late_fusion_hog_scat_cov_ckn_kernel():
+    from kernel_methods.kernels import _quad_cache
+
+    _quad_cache.clear()
+    rng = np.random.RandomState(5)
+    X_train = rng.rand(6, 3072)
+    X_test = rng.rand(3, 3072)
+
+    K_train = late_fusion_hog_scat_cov_ckn_kernel(
+        X_train,
+        X_train,
+        d=2,
+        c=1.0,
+        w_hog=0.2,
+        w_scat=0.2,
+        w_cov=0.2,
+        w_ckn=0.4,
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+        J=1,
+        L=4,
+        order=1,
+        cov_cell_size=16,
+        n_layers=2,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.8,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=16,
+        sigma_2=0.8,
+        pool_size_2=1,
+        n_patches_fit=200,
+        batch_size=500,
+        seed=3,
+    )
+    np.testing.assert_allclose(np.diag(K_train), np.ones(6), atol=1e-6)
+
+    K_test = late_fusion_hog_scat_cov_ckn_kernel(
+        X_test,
+        X_train,
+        d=2,
+        c=1.0,
+        w_hog=0.2,
+        w_scat=0.2,
+        w_cov=0.2,
+        w_ckn=0.4,
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+        J=1,
+        L=4,
+        order=1,
+        cov_cell_size=16,
+        n_layers=2,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.8,
+        pool_size_1=2,
+        patch_size_2=2,
+        stride_2=1,
+        n_components_2=16,
+        sigma_2=0.8,
+        pool_size_2=1,
+        n_patches_fit=200,
+        batch_size=500,
+        seed=3,
+    )
+    assert K_test.shape == (3, 6)
+    _quad_cache.clear()
 
 
 # ---------------------------------------------------------------------------

@@ -76,3 +76,20 @@ sigma=0.6 confirmed near-optimal (partial sweep).
 | Chi-squared on HOG          | 0.466   | Underperforms polynomial                        |
 | SVM (C=1, C=10)             | 0.552   | Not converged, ridge wins                       |
 | Color HOG 3-scale           | 0.445   | cell=2 too noisy at 32×32                       |
+
+## Phase 2 — Fusion / Scalable Lane Follow-Up
+
+| Method                           | Val Acc | Notes                                                                            |
+| :------------------------------- | :------ | :------------------------------------------------------------------------------- |
+| Late fusion HOG+Scat+Cov+CKN     | 0.698   | True kernel-level fusion is close, but still 0.3pp below the early-concat winner |
+| Late fusion HOG+Scat+Cov+CKN OVO | —       | Dense OVO fit did not complete after 40+ minutes on the standard split           |
+| RFF HOG+Scat+Cov                 | 0.365   | Explicit random features fail to preserve the dense-kernel gains                 |
+| RFF HOG+Scat+Cov+CKN             | 0.319   | Injecting CKN features into the RFF lane degrades further                        |
+| RFF raw pixels + ZCA             | 0.095   | Whitening does not rescue raw pixels; keep this branch isolated                  |
+
+Takeaways:
+
+- The current quad concat polynomial kernel remains the strongest validated configuration.
+- Late fusion is a credible alternative but not a gain at the current weighting and normalization scheme.
+- The approximate primal lane is not yet competitive; the bottleneck is representational collapse, not regularization tuning.
+- One-vs-one with dense late-fusion kernels is currently dominated by compute cost and should not be part of the main iteration loop.

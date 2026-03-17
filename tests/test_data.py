@@ -4,6 +4,7 @@ import numpy as np
 
 from kernel_methods.data import (
     ZCAWhitening,
+    apply_augmentations,
     augment_color_jitter,
     augment_with_crops,
     augment_with_flips,
@@ -92,3 +93,20 @@ def test_augment_color_jitter_values_clipped():
     X_aug, _ = augment_color_jitter(X, y, brightness=0.5, contrast=0.5)
     assert X_aug.min() >= 0.0
     assert X_aug.max() <= 1.0 + 1e-10
+
+
+def test_apply_augmentations_uses_shared_config():
+    """Shared augmentation helper should apply enabled transforms in order."""
+    X = np.random.rand(4, 3072)
+    y = np.arange(4)
+    config = {
+        "flips": True,
+        "crops": {"enabled": True, "n_crops": 1, "crop_size": 28},
+        "jitter": False,
+    }
+
+    X_aug, y_aug, steps = apply_augmentations(X, y, augmentation_config=config, seed=7)
+
+    assert X_aug.shape == (16, 3072)
+    assert y_aug.shape == (16,)
+    assert steps == ["horizontal flips", "random crops (n_crops=1, crop_size=28)"]

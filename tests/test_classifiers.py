@@ -9,6 +9,7 @@ from kernel_methods.classifiers import (
     KernelRidgeClassifier,
     KernelSVM,
     MKLRidgeClassifier,
+    OneVsOneKernelRidgeClassifier,
     RFFRidgeClassifier,
 )
 from kernel_methods.kernels import linear_kernel, rbf_kernel
@@ -93,6 +94,30 @@ def test_kernel_ridge_normalize_kernel():
     assert set(preds).issubset({0, 1, 2})
 
 
+def test_one_vs_one_kernel_ridge_multiclass():
+    """Verify one-vs-one kernel ridge can recover a simple three-class problem."""
+    X = np.array(
+        [[10.0, 0.0], [9.0, 1.0], [0.0, 10.0], [1.0, 9.0], [-10.0, 0.0], [-9.0, -1.0]]
+    )
+    y = np.array([0, 0, 1, 1, 2, 2])
+    clf = OneVsOneKernelRidgeClassifier(
+        kernel_func=linear_kernel,
+        lambda_reg=0.001,
+        normalize_kernel=True,
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (6,)
+    np.testing.assert_array_equal(preds, y)
+
+
+def test_one_vs_one_kernel_ridge_predict_unfit_raises():
+    """Validate exception if one-vs-one ridge predict is called before fit."""
+    clf = OneVsOneKernelRidgeClassifier()
+    with pytest.raises(ValueError):
+        clf.predict(np.array([[1.0, 2.0]]))
+
+
 def test_kernel_svm_normalize_kernel():
     """Verify KernelSVM with normalize_kernel=True runs without errors."""
     X = np.array(
@@ -161,6 +186,89 @@ def test_rff_ridge_with_color_hog():
     preds = clf.predict(X)
     assert preds.shape == (10,)
     assert set(preds).issubset({0, 1, 2, 3, 4})
+
+
+def test_rff_ridge_with_raw_zca():
+    """Verify the experimental raw+ZCA branch is explicit and functional."""
+    np.random.seed(42)
+    X = np.random.rand(10, 3072)
+    y = np.array([0, 1, 2, 3, 4, 0, 1, 2, 3, 4])
+    clf = RFFRidgeClassifier(
+        sigma=2.0,
+        n_random_features=128,
+        lambda_reg=0.01,
+        feature_type="raw_zca",
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (10,)
+    assert set(preds).issubset({0, 1, 2, 3, 4})
+
+
+def test_rff_ridge_with_hog_scat_cov_features():
+    """Verify RFFRidgeClassifier supports the scalable handcrafted feature stack."""
+    np.random.seed(42)
+    X = np.random.rand(10, 3072) * 255
+    y = np.array([0, 1, 2, 3, 4, 0, 1, 2, 3, 4])
+    clf = RFFRidgeClassifier(
+        sigma=[2.0, 5.0],
+        n_random_features=128,
+        lambda_reg=0.01,
+        feature_type="hog_scat_cov",
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+        J=1,
+        L=4,
+        cov_cell_size=16,
+        w_hog=0.2,
+        w_scat=0.2,
+        w_cov=0.2,
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (10,)
+    assert set(preds).issubset({0, 1, 2, 3, 4})
+
+
+def test_rff_ridge_with_hog_scat_cov_ckn_features():
+    """Verify RFFRidgeClassifier can reuse a fitted CKN extractor in the scalable lane."""
+    np.random.seed(42)
+    X = np.random.rand(8, 3072)
+    y = np.array([0, 1, 0, 1, 0, 1, 0, 1])
+    clf = RFFRidgeClassifier(
+        sigma=2.0,
+        n_random_features=64,
+        lambda_reg=0.01,
+        feature_type="hog_scat_cov_ckn",
+        cell_size=8,
+        n_bins=9,
+        block_size=2,
+        J=1,
+        L=4,
+        cov_cell_size=16,
+        w_hog=0.1,
+        w_scat=0.1,
+        w_cov=0.1,
+        n_layers=2,
+        patch_size_1=3,
+        stride_1=2,
+        n_components_1=16,
+        sigma_1=0.8,
+        pool_size_1=2,
+        patch_size_2=3,
+        stride_2=1,
+        n_components_2=16,
+        sigma_2=0.8,
+        pool_size_2=2,
+        n_patches_fit=200,
+        batch_size=500,
+        seed=7,
+    )
+    clf.fit(X, y)
+    preds = clf.predict(X)
+    assert preds.shape == (8,)
+    assert set(preds).issubset({0, 1})
 
 
 def test_fisher_vector_classifier_basic():
@@ -261,9 +369,26 @@ def test_mkl_ridge_classifier_basic():
     # Test prediction
     K_linear_test = linear_kernel(X, X)
     K_rbf_test = rbf_kernel(X, X, sigma=5.0)
-    preds = clf.predict_from_grams([K_linear_test, K_rbf_test])
+    preds = clf.predict_from_grams(
+        [K_linear_test, K_rbf_test],
+        [K_linear_test, K_rbf_test],
+    )
     assert preds.shape == (6,)
     np.testing.assert_array_equal(preds, y)
+
+
+def test_mkl_ridge_classifier_accepts_exact_test_self_grams():
+    """MKL should accept exact test self-kernels for symmetric normalization."""
+    X = np.array([[2.0, 0.0], [1.5, 0.2], [-2.0, 0.0], [-1.5, -0.2]])
+    y = np.array([1, 1, 0, 0])
+    K_linear = linear_kernel(X, X)
+    K_rbf = rbf_kernel(X, X, sigma=2.0)
+
+    clf = MKLRidgeClassifier(lambda_reg=0.001, lr=0.1, n_iter=10)
+    clf.fit([K_linear, K_rbf], y)
+    preds = clf.predict_from_grams([K_linear, K_rbf], [K_linear, K_rbf])
+    assert preds.shape == (4,)
+    assert set(preds).issubset({0, 1})
 
 
 def test_mkl_ridge_predict_unfit_raises():

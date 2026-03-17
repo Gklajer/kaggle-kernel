@@ -1119,6 +1119,175 @@ def covariance_kernel(
 _quad_cache: dict = {}
 
 
+def _normalized_polynomial_kernel_from_features(
+    F1: np.ndarray,
+    F2: np.ndarray,
+    d: int = 3,
+    c: float = 1.0,
+) -> np.ndarray:
+    """Compute an exactly cosine-normalized polynomial kernel from explicit features."""
+    raw = (F1 @ F2.T + c) ** d
+    diag_1 = np.maximum((np.sum(F1 * F1, axis=1) + c) ** (d / 2.0), 1e-8)
+    diag_2 = np.maximum((np.sum(F2 * F2, axis=1) + c) ** (d / 2.0), 1e-8)
+    return raw / np.outer(diag_1, diag_2)
+
+
+def _fit_ckn_extractor(
+    *,
+    n_layers: int,
+    patch_size_1: int,
+    stride_1: int,
+    n_components_1: int,
+    sigma_1: float,
+    pool_size_1: int,
+    patch_size_2: int,
+    stride_2: int,
+    n_components_2: int,
+    sigma_2: float,
+    pool_size_2: int,
+    patch_size_3: int,
+    stride_3: int,
+    n_components_3: int,
+    sigma_3: float,
+    n_patches_fit: int,
+    batch_size: int,
+    seed: int,
+    X_fit: np.ndarray,
+) -> "CKNFeatureExtractor":
+    """Construct and fit a CKN extractor for feature-based pipelines."""
+    extractor = CKNFeatureExtractor(
+        n_layers=n_layers,
+        patch_size_1=patch_size_1,
+        stride_1=stride_1,
+        n_components_1=n_components_1,
+        sigma_1=sigma_1,
+        pool_size_1=pool_size_1,
+        patch_size_2=patch_size_2,
+        stride_2=stride_2,
+        n_components_2=n_components_2,
+        sigma_2=sigma_2,
+        pool_size_2=pool_size_2,
+        patch_size_3=patch_size_3,
+        stride_3=stride_3,
+        n_components_3=n_components_3,
+        sigma_3=sigma_3,
+        n_patches_fit=n_patches_fit,
+        batch_size=batch_size,
+        seed=seed,
+    )
+    extractor.fit(X_fit)
+    return extractor
+
+
+def extract_hog_scat_cov_features(
+    X: np.ndarray,
+    cell_size: int = 4,
+    n_bins: int = 9,
+    block_size: int = 2,
+    J: int = 2,
+    L: int = 8,
+    order: int = 1,
+    cov_cell_size: int = 8,
+    w_hog: float = 0.1,
+    w_scat: float = 0.1,
+    w_cov: float = 0.1,
+) -> np.ndarray:
+    """Extract weighted HOG + scattering + covariance features.
+
+    Each feature family is individually normalized before weighted concatenation.
+    This mirrors the strong late-stage handcrafted feature families while
+    remaining usable in primal classifiers.
+    """
+    H = extract_color_hog_features(
+        X, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+    )
+    H = H / np.maximum(np.linalg.norm(H, axis=1, keepdims=True), 1e-8)
+    S = extract_scattering_features(X, J=J, L=L, order=order)
+    V = extract_covariance_features(X, cell_size=cov_cell_size)
+    return np.hstack([w_hog * H, w_scat * S, w_cov * V])
+
+
+def extract_hog_scat_cov_ckn_features(
+    X: np.ndarray,
+    *,
+    ckn_extractor: Optional["CKNFeatureExtractor"] = None,
+    X_fit: Optional[np.ndarray] = None,
+    cell_size: int = 4,
+    n_bins: int = 9,
+    block_size: int = 2,
+    J: int = 2,
+    L: int = 8,
+    order: int = 1,
+    cov_cell_size: int = 8,
+    w_hog: float = 0.05,
+    w_scat: float = 0.08,
+    w_cov: float = 0.05,
+    n_layers: int = 2,
+    patch_size_1: int = 3,
+    stride_1: int = 1,
+    n_components_1: int = 256,
+    sigma_1: float = 0.6,
+    pool_size_1: int = 2,
+    patch_size_2: int = 3,
+    stride_2: int = 1,
+    n_components_2: int = 512,
+    sigma_2: float = 0.6,
+    pool_size_2: int = 2,
+    patch_size_3: int = 3,
+    stride_3: int = 1,
+    n_components_3: int = 512,
+    sigma_3: float = 0.6,
+    n_patches_fit: int = 50000,
+    batch_size: int = 10000,
+    seed: int = 42,
+) -> tuple[np.ndarray, "CKNFeatureExtractor"]:
+    """Extract weighted HOG + scattering + covariance + CKN features.
+
+    Returns the feature matrix plus the fitted CKN extractor so callers can reuse
+    the same training-time CKN mapping at prediction time.
+    """
+    if ckn_extractor is None:
+        fit_data = X if X_fit is None else X_fit
+        ckn_extractor = _fit_ckn_extractor(
+            n_layers=n_layers,
+            patch_size_1=patch_size_1,
+            stride_1=stride_1,
+            n_components_1=n_components_1,
+            sigma_1=sigma_1,
+            pool_size_1=pool_size_1,
+            patch_size_2=patch_size_2,
+            stride_2=stride_2,
+            n_components_2=n_components_2,
+            sigma_2=sigma_2,
+            pool_size_2=pool_size_2,
+            patch_size_3=patch_size_3,
+            stride_3=stride_3,
+            n_components_3=n_components_3,
+            sigma_3=sigma_3,
+            n_patches_fit=n_patches_fit,
+            batch_size=batch_size,
+            seed=seed,
+            X_fit=fit_data,
+        )
+
+    HSC = extract_hog_scat_cov_features(
+        X,
+        cell_size=cell_size,
+        n_bins=n_bins,
+        block_size=block_size,
+        J=J,
+        L=L,
+        order=order,
+        cov_cell_size=cov_cell_size,
+        w_hog=w_hog,
+        w_scat=w_scat,
+        w_cov=w_cov,
+    )
+    w_ckn = 1.0 - w_hog - w_scat - w_cov
+    C = ckn_extractor.transform(X)
+    return np.hstack([HSC, w_ckn * C]), ckn_extractor
+
+
 def hog_scat_ckn_cov_concat_kernel(
     X1: np.ndarray,
     X2: np.ndarray,
@@ -1212,11 +1381,9 @@ def hog_scat_ckn_cov_concat_kernel(
         )
         h2_norms = np.linalg.norm(H2, axis=1, keepdims=True)
         H2_n = H2 / np.maximum(h2_norms, 1e-8)
-
         S2 = extract_scattering_features(X2, J=J, L=L, order=order)
         V2 = extract_covariance_features(X2, cell_size=cov_cell_size)
-
-        extractor = CKNFeatureExtractor(
+        extractor = _fit_ckn_extractor(
             n_layers=n_layers,
             patch_size_1=patch_size_1,
             stride_1=stride_1,
@@ -1235,8 +1402,8 @@ def hog_scat_ckn_cov_concat_kernel(
             n_patches_fit=n_patches_fit,
             batch_size=batch_size,
             seed=seed,
+            X_fit=X2,
         )
-        extractor.fit(X2)
         C2 = extractor.transform(X2)
 
         _quad_cache.clear()
@@ -1258,6 +1425,132 @@ def hog_scat_ckn_cov_concat_kernel(
         F1 = np.hstack([w_hog * H1_n, w_scat * S1, w_cov * V1, w_ckn * C1])
 
     return (F1 @ F2.T + c) ** d
+
+
+def late_fusion_hog_scat_cov_ckn_kernel(
+    X1: np.ndarray,
+    X2: np.ndarray,
+    d: int = 3,
+    c: float = 1.0,
+    w_hog: float = 0.25,
+    w_scat: float = 0.25,
+    w_cov: float = 0.25,
+    w_ckn: float = 0.25,
+    cell_size: int = 4,
+    n_bins: int = 9,
+    block_size: int = 2,
+    J: int = 2,
+    L: int = 8,
+    order: int = 1,
+    cov_cell_size: int = 8,
+    n_layers: int = 2,
+    patch_size_1: int = 3,
+    stride_1: int = 1,
+    n_components_1: int = 256,
+    sigma_1: float = 0.6,
+    pool_size_1: int = 2,
+    patch_size_2: int = 3,
+    stride_2: int = 1,
+    n_components_2: int = 512,
+    sigma_2: float = 0.6,
+    pool_size_2: int = 2,
+    patch_size_3: int = 3,
+    stride_3: int = 1,
+    n_components_3: int = 512,
+    sigma_3: float = 0.6,
+    n_patches_fit: int = 50000,
+    batch_size: int = 10000,
+    seed: int = 42,
+) -> np.ndarray:
+    """Late-fusion kernel over individually normalized HOG, scattering, covariance, and CKN kernels."""
+    weights = np.array([w_hog, w_scat, w_cov, w_ckn], dtype=np.float64)
+    if np.any(weights < 0):
+        raise ValueError("Late-fusion weights must be non-negative")
+    if weights.sum() <= 0:
+        raise ValueError("At least one late-fusion weight must be positive")
+    weights = weights / weights.sum()
+
+    cache_key = (
+        id(X2),
+        J,
+        L,
+        order,
+        cell_size,
+        n_bins,
+        block_size,
+        cov_cell_size,
+        n_layers,
+        patch_size_1,
+        stride_1,
+        n_components_1,
+        sigma_1,
+        pool_size_1,
+        patch_size_2,
+        stride_2,
+        n_components_2,
+        sigma_2,
+        pool_size_2,
+        patch_size_3,
+        stride_3,
+        n_components_3,
+        sigma_3,
+        n_patches_fit,
+        seed,
+        "late_fusion",
+    )
+
+    if cache_key in _quad_cache:
+        extractor, H2_n, S2, V2, C2 = _quad_cache[cache_key]
+    else:
+        H2 = extract_color_hog_features(
+            X2, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        H2_n = H2 / np.maximum(np.linalg.norm(H2, axis=1, keepdims=True), 1e-8)
+        S2 = extract_scattering_features(X2, J=J, L=L, order=order)
+        V2 = extract_covariance_features(X2, cell_size=cov_cell_size)
+        extractor = _fit_ckn_extractor(
+            n_layers=n_layers,
+            patch_size_1=patch_size_1,
+            stride_1=stride_1,
+            n_components_1=n_components_1,
+            sigma_1=sigma_1,
+            pool_size_1=pool_size_1,
+            patch_size_2=patch_size_2,
+            stride_2=stride_2,
+            n_components_2=n_components_2,
+            sigma_2=sigma_2,
+            pool_size_2=pool_size_2,
+            patch_size_3=patch_size_3,
+            stride_3=stride_3,
+            n_components_3=n_components_3,
+            sigma_3=sigma_3,
+            n_patches_fit=n_patches_fit,
+            batch_size=batch_size,
+            seed=seed,
+            X_fit=X2,
+        )
+        C2 = extractor.transform(X2)
+        _quad_cache.clear()
+        _quad_cache[cache_key] = (extractor, H2_n, S2, V2, C2)
+
+    if X1 is X2:
+        H1_n, S1, V1, C1 = H2_n, S2, V2, C2
+    else:
+        H1 = extract_color_hog_features(
+            X1, cell_size=cell_size, n_bins=n_bins, block_size=block_size
+        )
+        H1_n = H1 / np.maximum(np.linalg.norm(H1, axis=1, keepdims=True), 1e-8)
+        S1 = extract_scattering_features(X1, J=J, L=L, order=order)
+        V1 = extract_covariance_features(X1, cell_size=cov_cell_size)
+        C1 = extractor.transform(X1)
+
+    kernels = [
+        _normalized_polynomial_kernel_from_features(H1_n, H2_n, d=d, c=c),
+        _normalized_polynomial_kernel_from_features(S1, S2, d=d, c=c),
+        _normalized_polynomial_kernel_from_features(V1, V2, d=d, c=c),
+        _normalized_polynomial_kernel_from_features(C1, C2, d=d, c=c),
+    ]
+    return sum(weight * kernel for weight, kernel in zip(weights, kernels))
 
 
 def compute_individual_grams(
@@ -1316,7 +1609,7 @@ def compute_individual_grams(
     S2 = extract_scattering_features(X2, J=J, L=L)
     V2 = extract_covariance_features(X2, cell_size=cov_cell_size)
 
-    extractor = CKNFeatureExtractor(
+    extractor = _fit_ckn_extractor(
         n_layers=n_layers,
         patch_size_1=patch_size_1,
         stride_1=stride_1,
@@ -1335,8 +1628,8 @@ def compute_individual_grams(
         n_patches_fit=n_patches_fit,
         batch_size=batch_size,
         seed=seed,
+        X_fit=X2,
     )
-    extractor.fit(X2)
     C2 = extractor.transform(X2)
 
     is_same = X1 is X2

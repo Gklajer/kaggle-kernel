@@ -35,18 +35,27 @@ cd data && unzip data-challenge-kernel-methods-2025-2026.zip && rm data-challeng
 
 ## Submitting Solutions
 
-The script generates the exact submission formatting with headers `Id` (1 to 2000) and `Prediction`.
+The repository now uses one config-driven path for both local evaluation and Kaggle submission export. Submission files are written with the required `Id` and `Prediction` columns.
 
-To train the classification algorithm and produce `Yte.csv`, run the start script:
+To train one validated config on the full training set and produce `Yte.csv`, use the evaluation script in full-data mode:
 
 ```bash
-uv run start
+uv run python scripts/evaluate.py \
+   --config configs/experiments/hog_scat_j3_ckn_cov_concat.yaml \
+   --full-data \
+   --output data/Yte.csv
+```
+
+The start script remains available as a thin wrapper around the same full-data path:
+
+```bash
+uv run start --config configs/experiments/hog_scat_j3_ckn_cov_concat.yaml
 ```
 
 To submit the generated solution directly to Kaggle via the CLI:
 
 ```bash
-uv run kaggle competitions submit -c data-challenge-kernel-methods-2025-2026 -f Yte.csv -m "Message describing the submission logic"
+uv run kaggle competitions submit -c data-challenge-kernel-methods-2025-2026 -f data/Yte.csv -m "Message describing the submission logic"
 ```
 
 ## Running Tests
@@ -74,6 +83,51 @@ make evaluate EXPS="linear rbf"
 uv run python scripts/evaluate.py --experiments linear rbf
 ```
 
+Augmentation is now resolved from the experiment config itself, with optional CLI overrides. For example, the current best config declares flip augmentation in YAML, and you can temporarily override it for a comparison run:
+
+```bash
+uv run python scripts/evaluate.py \
+   --config configs/experiments/hog_scat_j3_ckn_cov_concat.yaml \
+   --no-augment
+```
+
+To estimate a config locally and then export a submission from the same entrypoint:
+
+```bash
+# local validation
+uv run python scripts/evaluate.py \
+   --config configs/experiments/hog_scat_j3_ckn_cov_concat.yaml
+
+# full-data retrain + export
+uv run python scripts/evaluate.py \
+   --config configs/experiments/hog_scat_j3_ckn_cov_concat.yaml \
+   --full-data \
+   --output data/Yte.csv
+```
+
+To explore the new scalable lane that avoids dense Gram-matrix training, run the RFF-based configs on top of explicit handcrafted feature stacks:
+
+```bash
+# scalable handcrafted baseline
+uv run python scripts/evaluate.py \
+   --config configs/experiments/rff_hog_scat_cov.yaml
+
+# scalable handcrafted + CKN feature stack
+uv run python scripts/evaluate.py \
+   --config configs/experiments/rff_hog_scat_cov_ckn.yaml
+```
+
+These configs use primal ridge on Random Fourier Features rather than dense kernel ridge, which makes them the intended path for testing whether more augmentation and larger effective sample counts unlock additional score.
+
+There is also an explicit experimental ZCA branch for raw-pixel RFF work:
+
+```bash
+uv run python scripts/evaluate.py \
+   --config configs/experiments/rff_raw_zca.yaml
+```
+
+This branch is intentionally isolated. It is not part of the main HOG, scattering, covariance, or CKN pipeline and should be treated as a side experiment rather than a default preprocessing step.
+
 ## Citation
 
 ```bibtex
@@ -86,19 +140,4 @@ uv run python scripts/evaluate.py --experiments linear rbf
 }
 ```
 
-## Running Experiments
-
-To iteratively solve and evaluate the specific kernels, you can use the evaluation script with separate `.yaml` configuration files located in `configs/experiments/`.
-
-To evaluate the default (linear) or specific experiments, use:
-
-```bash
-# Evaluate the default experiment (linear)
-make evaluate
-
-# Evaluate multiple specific experiments by name
-make evaluate EXPS="linear rbf"
-
-# Or directly through Python
-uv run python scripts/evaluate.py --experiments linear rbf
-```
+The citation above corresponds to the Kaggle competition used for this project.

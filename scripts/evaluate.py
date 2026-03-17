@@ -1,78 +1,24 @@
 import argparse
-import pathlib
 import sys
 from typing import Any, Callable, Dict, List
 
 import numpy as np
-import yaml
+import pandas as pd
 
 from kernel_methods.classifiers import (
-    FisherVectorClassifier,
-    FisherVectorHOGClassifier,
-    KernelRidgeClassifier,
-    KernelSVM,
     MKLRidgeClassifier,
-    RFFRidgeClassifier,
 )
 from kernel_methods.data import (
-    augment_color_jitter,
-    augment_with_crops,
-    augment_with_flips,
+    apply_augmentations,
     load_features,
     load_labels,
 )
-from kernel_methods.kernels import (
-    ckn_kernel,
-    color_hog_chi2_kernel,
-    color_hog_intersection_kernel,
-    color_hog_polynomial_kernel,
-    covariance_kernel,
-    hog_chi2_kernel,
-    hog_ckn_concat_kernel,
-    hog_intersection_kernel,
-    hog_polynomial_kernel,
-    hog_rbf_kernel,
-    hog_scat_ckn_concat_kernel,
-    hog_scat_ckn_cov_concat_kernel,
-    linear_kernel,
-    patch_matching_rbf_kernel,
-    patch_polynomial_kernel,
-    patch_rbf_kernel,
-    rbf_kernel,
-    scattering_ckn_concat_kernel,
-    scattering_kernel,
+from kernel_methods.experiment import (
+    build_classifier,
+    load_experiment_configs,
+    resolve_kernel,
+    resolve_shared_augmentation_config,
 )
-
-KERNEL_MAP = {
-    "linear_kernel": linear_kernel,
-    "rbf_kernel": rbf_kernel,
-    "patch_rbf_kernel": patch_rbf_kernel,
-    "patch_polynomial_kernel": patch_polynomial_kernel,
-    "patch_matching_rbf_kernel": patch_matching_rbf_kernel,
-    "hog_rbf_kernel": hog_rbf_kernel,
-    "hog_polynomial_kernel": hog_polynomial_kernel,
-    "hog_chi2_kernel": hog_chi2_kernel,
-    "hog_intersection_kernel": hog_intersection_kernel,
-    "color_hog_polynomial_kernel": color_hog_polynomial_kernel,
-    "color_hog_chi2_kernel": color_hog_chi2_kernel,
-    "color_hog_intersection_kernel": color_hog_intersection_kernel,
-    "ckn_kernel": ckn_kernel,
-    "hog_ckn_concat_kernel": hog_ckn_concat_kernel,
-    "scattering_kernel": scattering_kernel,
-    "scattering_ckn_concat_kernel": scattering_ckn_concat_kernel,
-    "hog_scat_ckn_concat_kernel": hog_scat_ckn_concat_kernel,
-    "covariance_kernel": covariance_kernel,
-    "hog_scat_ckn_cov_concat_kernel": hog_scat_ckn_cov_concat_kernel,
-}
-
-CLASSIFIER_MAP = {
-    "ridge": KernelRidgeClassifier,
-    "svm": KernelSVM,
-    "fisher_vector": FisherVectorClassifier,
-    "fisher_vector_hog": FisherVectorHOGClassifier,
-    "rff": RFFRidgeClassifier,
-    "mkl": MKLRidgeClassifier,
-}
 
 
 class ExperimentRunner:
@@ -84,17 +30,13 @@ class ExperimentRunner:
         data_path_Y: str,
         split_ratio: float = 0.8,
         seed: int = 42,
-        augment: bool = False,
-        augment_crops: bool = False,
-        augment_jitter: bool = False,
+        augmentation_config: Dict[str, Any] | None = None,
     ):
         self.data_path_X = data_path_X
         self.data_path_Y = data_path_Y
         self.split_ratio = split_ratio
         self.seed = seed
-        self.augment = augment
-        self.augment_crops = augment_crops
-        self.augment_jitter = augment_jitter
+        self.augmentation_config = augmentation_config or {}
         self.X_train = None
         self.X_val = None
         self.y_train = None
@@ -102,6 +44,25 @@ class ExperimentRunner:
         self.X_full = None
         self.y_full = None
         self.results = {}
+
+    def load_full_data(self) -> None:
+        """Load the full training data and apply the shared augmentation policy."""
+        print("Loading full training data...")
+        Xtr = load_features(self.data_path_X)
+        Ytr = load_labels(self.data_path_Y)
+
+        Xtr, Ytr, aug_steps = apply_augmentations(
+            Xtr,
+            Ytr,
+            augmentation_config=self.augmentation_config,
+            seed=self.seed,
+        )
+        for step in aug_steps:
+            print(f"Augmented full training set with {step}.")
+
+        self.X_full = Xtr
+        self.y_full = Ytr
+        print(f"Full training data shape: {self.X_full.shape}")
 
     def load_and_split_data(self) -> None:
         """Loads dataset and performs deterministic split."""
@@ -117,21 +78,14 @@ class ExperimentRunner:
         X_train_raw, y_train_raw = Xtr[train_idx], Ytr[train_idx]
         self.X_val, self.y_val = Xtr[val_idx], Ytr[val_idx]
 
-        if self.augment:
-            X_train_raw, y_train_raw = augment_with_flips(X_train_raw, y_train_raw)
-            print("Augmented training set with horizontal flips.")
-
-        if self.augment_crops:
-            X_train_raw, y_train_raw = augment_with_crops(
-                X_train_raw, y_train_raw, n_crops=3, crop_size=28, seed=self.seed
-            )
-            print("Augmented training set with random crops.")
-
-        if self.augment_jitter:
-            X_train_raw, y_train_raw = augment_color_jitter(
-                X_train_raw, y_train_raw, brightness=0.15, contrast=0.15, seed=self.seed
-            )
-            print("Augmented training set with color jitter.")
+        X_train_raw, y_train_raw, aug_steps = apply_augmentations(
+            X_train_raw,
+            y_train_raw,
+            augmentation_config=self.augmentation_config,
+            seed=self.seed,
+        )
+        for step in aug_steps:
+            print(f"Augmented training set with {step}.")
 
         self.X_train, self.y_train = X_train_raw, y_train_raw
         self.X_full, self.y_full = Xtr, Ytr
@@ -141,13 +95,27 @@ class ExperimentRunner:
 
     def _build_classifier(self, exp: Dict[str, Any], kwargs: Dict[str, Any]) -> Any:
         """Constructs the appropriate classifier from the experiment config."""
-        clf_name = exp.get("classifier", "ridge")
-        clf_cls = CLASSIFIER_MAP.get(clf_name)
-        if clf_cls is None:
-            raise ValueError(
-                f"Unknown classifier '{clf_name}'. Choose from: {list(CLASSIFIER_MAP)}"
-            )
-        return clf_cls
+        return build_classifier(exp)
+
+    @staticmethod
+    def _split_mkl_kwargs(
+        kwargs: Dict[str, Any],
+    ) -> tuple[Dict[str, Any], Dict[str, Any]]:
+        """Split MKL classifier kwargs from per-kernel feature kwargs."""
+        mkl_kwargs = {
+            k: v
+            for k, v in kwargs.items()
+            if k in ("lambda_reg", "lr", "n_iter", "normalize_kernels")
+        }
+        gram_kwargs = {k: v for k, v in kwargs.items() if k not in mkl_kwargs}
+        return mkl_kwargs, gram_kwargs
+
+    @staticmethod
+    def _write_predictions(predictions: np.ndarray, output_path: str) -> None:
+        """Write Kaggle-style prediction CSV."""
+        dataframe = pd.DataFrame({"Prediction": predictions})
+        dataframe.index += 1
+        dataframe.to_csv(output_path, index_label="Id")
 
     def run_experiment(
         self,
@@ -183,12 +151,7 @@ class ExperimentRunner:
         """Runs an MKL experiment computing individual feature Gram matrices."""
         from kernel_methods.kernels import compute_individual_grams
 
-        mkl_kwargs = {
-            k: v
-            for k, v in kwargs.items()
-            if k in ("lambda_reg", "lr", "n_iter", "normalize_kernels")
-        }
-        gram_kwargs = {k: v for k, v in kwargs.items() if k not in mkl_kwargs}
+        mkl_kwargs, gram_kwargs = self._split_mkl_kwargs(kwargs)
 
         print("1. Computing individual Gram matrices (train)...")
         K_train_list = compute_individual_grams(
@@ -205,14 +168,72 @@ class ExperimentRunner:
 
         print("3. Computing individual Gram matrices (test)...")
         K_test_list = compute_individual_grams(self.X_val, self.X_train, **gram_kwargs)
+        K_test_self_list = compute_individual_grams(
+            self.X_val, self.X_val, **gram_kwargs
+        )
 
         print("4. Predicting...")
-        preds = clf.predict_from_grams(K_test_list)
+        preds = clf.predict_from_grams(K_test_list, K_test_self_list)
         acc = np.mean(preds == self.y_val)
         print(f"{name} Local Validation Accuracy: {acc:.4f}")
 
         self.results[name] = acc
         return acc
+
+    def train_full_and_predict(
+        self,
+        exp: Dict[str, Any],
+        data_test_path: str,
+        output_path: str,
+    ) -> np.ndarray:
+        """Fit one experiment on the full training set and export test predictions."""
+        if self.X_full is None or self.y_full is None:
+            self.load_full_data()
+
+        Xte = load_features(data_test_path)
+        kernel_func, err = self._resolve_kernel(exp)
+        if err:
+            raise ValueError(err)
+
+        classifier_cls = self._build_classifier(exp, exp.get("kwargs", {}))
+        kwargs = exp.get("kwargs", {})
+        print(f"\n--- Full-Data Training: {exp['name']} ---")
+
+        if classifier_cls is MKLRidgeClassifier:
+            from kernel_methods.kernels import compute_individual_grams
+
+            mkl_kwargs, gram_kwargs = self._split_mkl_kwargs(kwargs)
+            print("1. Computing individual Gram matrices (train)...")
+            K_train_list = compute_individual_grams(
+                self.X_full, self.X_full, **gram_kwargs
+            )
+
+            print("2. Fitting MKL...")
+            clf = MKLRidgeClassifier(**mkl_kwargs)
+            clf.fit(K_train_list, self.y_full)
+            print(f"   Learned weights: {clf.weights_}")
+
+            print("3. Computing individual Gram matrices (test)...")
+            K_test_list = compute_individual_grams(Xte, self.X_full, **gram_kwargs)
+            K_test_self_list = compute_individual_grams(Xte, Xte, **gram_kwargs)
+
+            print("4. Predicting...")
+            preds = clf.predict_from_grams(K_test_list, K_test_self_list)
+        else:
+            if kernel_func is not None:
+                clf = classifier_cls(kernel_func=kernel_func, **kwargs)
+            else:
+                clf = classifier_cls(**kwargs)
+
+            print("1. Fitting...")
+            clf.fit(self.X_full, self.y_full)
+
+            print("2. Predicting...")
+            preds = clf.predict(Xte)
+
+        self._write_predictions(preds, output_path)
+        print(f"Prediction file exported locally to {output_path}")
+        return preds
 
     def run_kfold_experiment(
         self,
@@ -242,14 +263,12 @@ class ExperimentRunner:
             X_tr, y_tr = X[train_idx], y[train_idx]
             X_va, y_va = X[val_idx], y[val_idx]
 
-            if self.augment:
-                X_tr, y_tr = augment_with_flips(X_tr, y_tr)
-            if self.augment_crops:
-                X_tr, y_tr = augment_with_crops(
-                    X_tr, y_tr, n_crops=3, crop_size=28, seed=self.seed
-                )
-            if self.augment_jitter:
-                X_tr, y_tr = augment_color_jitter(X_tr, y_tr, seed=self.seed)
+            X_tr, y_tr, _ = apply_augmentations(
+                X_tr,
+                y_tr,
+                augmentation_config=self.augmentation_config,
+                seed=self.seed,
+            )
 
             if kernel_func is not None:
                 clf = classifier_cls(kernel_func=kernel_func, **kwargs)
@@ -268,27 +287,7 @@ class ExperimentRunner:
 
     def _resolve_kernel(self, exp: Dict[str, Any]) -> Any:
         """Resolves a kernel function from an experiment config, supporting combinations."""
-        k_name = exp.get("kernel_func")
-        if k_name is None or k_name == "none":
-            return None, None
-        if k_name == "combined":
-            components = exp.get("components", [])
-            if not components:
-                return None, "'combined' kernel requires a 'components' list"
-            funcs, weights, kw_list = [], [], []
-            for c in components:
-                cn = c.get("kernel_func")
-                if cn not in KERNEL_MAP:
-                    return None, f"component kernel '{cn}' not found"
-                funcs.append(KERNEL_MAP[cn])
-                weights.append(c.get("weight", 1.0))
-                kw_list.append(c.get("kwargs", {}))
-            from kernel_methods.kernels import make_combined_kernel
-
-            return make_combined_kernel(funcs, weights, kw_list), None
-        if k_name not in KERNEL_MAP:
-            return None, f"kernel '{k_name}' not found"
-        return KERNEL_MAP[k_name], None
+        return resolve_kernel(exp)
 
     def run_all(self, experiments: List[Dict[str, Any]], kfold: int = 0) -> None:
         """Executes a list of experiments sequentially, expanding sweeps."""
@@ -394,17 +393,20 @@ def main():
     )
     parser.add_argument(
         "--augment",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Augment training data with horizontal flips before fitting.",
     )
     parser.add_argument(
         "--augment-crops",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Augment training data with random crops.",
     )
     parser.add_argument(
         "--augment-jitter",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Augment training data with color jitter (brightness/contrast).",
     )
     parser.add_argument(
@@ -413,40 +415,37 @@ def main():
         default=0,
         help="Number of folds for cross-validation (0 = use single 80/20 split).",
     )
+    parser.add_argument(
+        "--full-data",
+        action="store_true",
+        help="Fit one experiment on the full training set and export predictions for Xte.",
+    )
+    parser.add_argument(
+        "--data-test",
+        type=str,
+        default="data/Xte.csv",
+        help="Path to test features used with --full-data.",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default="data/Yte.csv",
+        help="Output CSV path used with --full-data.",
+    )
 
     args = parser.parse_args()
 
-    config_dir = pathlib.Path(args.config)
-    experiments = []
-
-    if config_dir.is_file():
-        files = [config_dir]
-    else:
-        files = []
-        if args.experiments:
-            for exp_name in args.experiments:
-                if not exp_name.endswith(".yaml") and not exp_name.endswith(".yml"):
-                    exp_name += ".yaml"
-                files.append(config_dir / exp_name)
-        else:
-            available = list(config_dir.glob("*.yaml")) + list(config_dir.glob("*.yml"))
-            if available:
-                linear_default = config_dir / "linear.yaml"
-                files = (
-                    [linear_default] if linear_default in available else [available[0]]
-                )
-                print(
-                    f"No explicit --experiments specified. Defaulting to a single experiment: {files[0].name}"
-                )
-
-    for file_path in sorted(files):
-        if not file_path.exists():
-            print(f"Experiment config {file_path} not found.")
-            continue
-        with open(file_path, "r") as f:
-            exp = yaml.safe_load(f)
-            if exp:
-                experiments.append(exp)
+    try:
+        experiments = load_experiment_configs(args.config, args.experiments)
+        augmentation_config = resolve_shared_augmentation_config(
+            experiments,
+            flips_override=args.augment,
+            crops_override=args.augment_crops,
+            jitter_override=args.augment_jitter,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(str(exc))
+        sys.exit(1)
 
     if not experiments:
         print(f"No experiments found in {args.config}")
@@ -455,10 +454,30 @@ def main():
     runner = ExperimentRunner(
         data_path_X=args.data_x,
         data_path_Y=args.data_y,
-        augment=args.augment,
-        augment_crops=args.augment_crops,
-        augment_jitter=args.augment_jitter,
+        augmentation_config=augmentation_config,
     )
+
+    if args.full_data:
+        if args.kfold > 1:
+            print("--full-data cannot be combined with --kfold")
+            sys.exit(1)
+
+        expanded = []
+        for exp in experiments:
+            expanded.extend(runner._expand_sweep(exp))
+        if len(expanded) != 1:
+            print(
+                "--full-data expects exactly one concrete experiment after sweep expansion. "
+                "Provide a single config without a sweep or narrow the sweep first."
+            )
+            sys.exit(1)
+
+        runner.train_full_and_predict(
+            exp=expanded[0],
+            data_test_path=args.data_test,
+            output_path=args.output,
+        )
+        return
 
     runner.run_all(experiments, kfold=args.kfold)
 

@@ -1,5 +1,7 @@
 name: "HOG+Scat(J=3)+CKN+Cov Quad Concat d=3"
 kernel_func: "hog_scat_ckn_cov_concat_kernel"
+augmentation:
+  flips: true
 kwargs:
   lambda_reg: 0.00001
   d: 3

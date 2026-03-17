@@ -97,6 +97,56 @@ class KernelRidgeClassifier:
         return self.classes_[np.argmax(pred_scores, axis=1)]
 
 
+class OneVsOneKernelRidgeClassifier:
+    """Multiclass kernel ridge using one-vs-one pairwise binary models."""
+
+    def __init__(
+        self,
+        kernel_func: Callable[..., np.ndarray] = linear_kernel,
+        lambda_reg: float = 0.1,
+        normalize_kernel: bool = False,
+        **kernel_kwargs: Any,
+    ):
+        self.kernel_func = kernel_func
+        self.lambda_reg = lambda_reg
+        self.normalize_kernel = normalize_kernel
+        self.kernel_kwargs: Dict[str, Any] = kernel_kwargs
+        self.classes_: Optional[np.ndarray] = None
+        self.models_: List[tuple[int, int, KernelRidgeClassifier]] = []
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> None:
+        """Fit one binary kernel ridge model for each class pair."""
+        self.classes_ = np.unique(y)
+        self.models_ = []
+
+        for i, class_i in enumerate(self.classes_):
+            for class_j in self.classes_[i + 1 :]:
+                mask = (y == class_i) | (y == class_j)
+                model = KernelRidgeClassifier(
+                    kernel_func=self.kernel_func,
+                    lambda_reg=self.lambda_reg,
+                    normalize_kernel=self.normalize_kernel,
+                    **self.kernel_kwargs,
+                )
+                model.fit(X[mask], y[mask])
+                self.models_.append((class_i, class_j, model))
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        """Predict by majority vote over all pairwise binary models."""
+        if self.classes_ is None or not self.models_:
+            raise ValueError("Classifier must be fitted prior to predicting")
+
+        votes = np.zeros((X.shape[0], len(self.classes_)), dtype=np.int32)
+        class_to_index = {label: idx for idx, label in enumerate(self.classes_)}
+
+        for _, _, model in self.models_:
+            preds = model.predict(X)
+            for sample_idx, pred in enumerate(preds):
+                votes[sample_idx, class_to_index[pred]] += 1
+
+        return self.classes_[np.argmax(votes, axis=1)]
+
+
 class KernelSVM:
     """
     Multiclass Kernel SVM using One-Vs-Rest strategy with dual coordinate descent.
@@ -452,18 +502,24 @@ class RFFRidgeClassifier:
         self.lambda_reg = lambda_reg
         self.feature_type = feature_type
         self.seed = seed
-        self.feature_kwargs: Dict[str, Any] = {
-            k: v
-            for k, v in kwargs.items()
-            if k in ("cell_size", "n_bins", "block_size", "image_shape")
-        }
+        self.feature_kwargs: Dict[str, Any] = dict(kwargs)
         self.W_rff: Optional[list] = None
         self.b_rff: Optional[list] = None
         self.W: Optional[np.ndarray] = None
         self.classes_: Optional[np.ndarray] = None
+        self._feature_state: Dict[str, Any] = {}
 
     def _extract_base_features(self, X: np.ndarray) -> np.ndarray:
         """Optionally transforms raw pixels to HOG features before RFF."""
+        if self.feature_type == "raw_zca":
+            from kernel_methods.data import ZCAWhitening
+
+            zca = self._feature_state.get("zca")
+            if zca is None:
+                zca = ZCAWhitening()
+                zca.fit(X)
+                self._feature_state["zca"] = zca
+            return zca.transform(X)
         if self.feature_type == "hog":
             from kernel_methods.kernels import extract_hog_features
 
@@ -472,6 +528,30 @@ class RFFRidgeClassifier:
             from kernel_methods.kernels import extract_color_hog_features
 
             return extract_color_hog_features(X, **self.feature_kwargs)
+        elif self.feature_type == "hog_scat_cov":
+            from kernel_methods.kernels import extract_hog_scat_cov_features
+
+            return extract_hog_scat_cov_features(X, **self.feature_kwargs)
+        elif self.feature_type == "hog_scat_cov_ckn":
+            from kernel_methods.kernels import extract_hog_scat_cov_ckn_features
+
+            extractor = self._feature_state.get("ckn_extractor")
+            if extractor is None:
+                features, extractor = extract_hog_scat_cov_ckn_features(
+                    X,
+                    X_fit=X,
+                    ckn_extractor=None,
+                    **self.feature_kwargs,
+                )
+                self._feature_state["ckn_extractor"] = extractor
+                return features
+
+            features, _ = extract_hog_scat_cov_ckn_features(
+                X,
+                ckn_extractor=extractor,
+                **self.feature_kwargs,
+            )
+            return features
         return X
 
     def _rff_transform(self, X: np.ndarray, fit: bool = False) -> np.ndarray:
@@ -571,17 +651,18 @@ class MKLRidgeClassifier:
 
     @staticmethod
     def _cosine_normalize_test(
-        K_test: np.ndarray, train_diag: np.ndarray
+        K_test: np.ndarray,
+        train_diag: np.ndarray,
+        test_diag: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """Normalize a test Gram matrix using stored training diagonals.
 
         For a test matrix K(x_test, x_train), normalize columns by training
         diag and rows by test self-kernel estimates.
         """
-        # Approximate test diagonal: use row norms of K_test relative to train
-        # For cosine normalization, we need K(x_test, x_test) which we don't have.
-        # Instead, normalize only columns (training side) for consistent scale.
-        return K_test / train_diag[None, :]
+        if test_diag is None:
+            return K_test / train_diag[None, :]
+        return K_test / np.outer(test_diag, train_diag)
 
     @staticmethod
     def _project_simplex(v: np.ndarray) -> np.ndarray:
@@ -651,11 +732,17 @@ class MKLRidgeClassifier:
         self.weights_ = eta
         self.alpha = alpha
 
-    def predict_from_grams(self, K_list_test: List[np.ndarray]) -> np.ndarray:
+    def predict_from_grams(
+        self,
+        K_list_test: List[np.ndarray],
+        K_list_test_self: Optional[List[np.ndarray]] = None,
+    ) -> np.ndarray:
         """Predict using pre-computed test Gram matrices.
 
         Args:
             K_list_test: List of M Gram matrices, each (n_test, n_train).
+            K_list_test_self: Optional list of M self-Gram matrices, each
+                (n_test, n_test), used for exact cosine normalization.
 
         Returns:
             Predicted labels (n_test,).
@@ -665,9 +752,21 @@ class MKLRidgeClassifier:
 
         # Normalize test Grams using stored training diagonals
         if self.normalize_kernels and self._train_diags:
+            test_diags = None
+            if K_list_test_self is not None:
+                test_diags = []
+                for K_self in K_list_test_self:
+                    diag = np.sqrt(np.diag(K_self))
+                    test_diags.append(np.where(diag == 0, 1.0, diag))
             K_list_test = [
-                self._cosine_normalize_test(K, d)
-                for K, d in zip(K_list_test, self._train_diags)
+                self._cosine_normalize_test(
+                    K,
+                    train_diag,
+                    None if test_diags is None else test_diags[idx],
+                )
+                for idx, (K, train_diag) in enumerate(
+                    zip(K_list_test, self._train_diags)
+                )
             ]
 
         M = len(K_list_test)

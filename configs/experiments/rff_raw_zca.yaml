@@ -1,0 +1,11 @@
+name: "RFF on Raw Pixels + ZCA (Experimental)"
+classifier: "rff"
+kernel_func: "none"
+kwargs:
+  lambda_reg: 0.001
+  sigma: [2.0, 5.0, 10.0]
+  n_random_features: 2048
+  feature_type: "raw_zca"
+  seed: 42
+augmentation:
+  flips: false

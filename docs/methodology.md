@@ -92,7 +92,20 @@ For kernel methods, larger training sets directly reduce generalization error si
 **Implementation:** `augment_with_flips(X, y)` in `data.py` reshapes the flat $(N, C \\cdot H \\cdot W)$ array to $(N, C, H, W)$, reverses the width axis, and concatenates back:
 $$X\_\\text{aug} = [X ; \\text{flip}(X)], \\quad y\_\\text{aug} = [y ; y]$$
 
-Enabled in `evaluate.py` via `--augment` and applied by default in `start.py`.
+The repository now resolves augmentation through a shared policy layer in `data.py`, so local evaluation and full-data submission runs use the same augmentation logic. Each experiment config can declare an `augmentation:` section, and `evaluate.py` can still override that policy from the CLI for controlled ablations.
+
+Example:
+
+```yaml
+augmentation:
+  flips: true
+  crops:
+    enabled: false
+  jitter:
+    enabled: false
+```
+
+This change removes a previous source of drift where the submission path applied flips implicitly while local evaluation could be run without the same augmentation policy.
 
 ## 7. Cross-Validation Strategy
 
@@ -100,6 +113,8 @@ A single 80/20 split is fast but variance-prone — one unlucky split can mislea
 $$\\text{CV}\_k = \\frac{1}{k}\\sum\_{i=1}^k \\text{acc}(f\_{-i}, \\text{fold}\_i)$$
 
 Run via `--kfold 5` in `evaluate.py`. The mean and standard deviation across folds are reported to surface overfitting risks.
+
+The same script also supports a `--full-data` mode for the final submission path: one validated config is retrained on the full available training set, then used to generate `Yte.csv`. This keeps evaluation and submission on the same code path rather than maintaining separate experiment and production scripts.
 
 ## 8. Convolutional Kernel Networks (CKN)
 
@@ -209,3 +224,47 @@ Key findings from ablations:
 - Larger CKN layer-2 (768 components vs 512) provides no gain (69.5%).
 - MKL-based automatic weight learning is impractical at scale ($50 \\times 8000^2$ linear solves). Feature-level concatenation with tuned weights outperforms.
 - The optimal weighting strongly favors CKN features, with small but significant contributions from scattering and covariance descriptors.
+
+## 15. Scalable Training Lane
+
+The repository now includes a separate scalable path designed to test whether additional gains are hidden behind the dense-kernel sample-count limit.
+
+Instead of forming a full Gram matrix, this path first builds an explicit feature vector from the strongest handcrafted families, then applies Random Fourier Features (RFF) and solves ridge regression in primal form. Two explicit feature stacks are currently supported:
+
+- **HOG + Scattering + Covariance** via `feature_type="hog_scat_cov"`
+- **HOG + Scattering + Covariance + CKN** via `feature_type="hog_scat_cov_ckn"`
+
+In both cases, each family is normalized independently before weighted concatenation, preserving the semantics of the strong late-stage handcrafted pipeline while avoiding the $O(N^2)$ memory cost of dense kernel storage.
+
+This does not reproduce the exact polynomial-kernel geometry of the leaderboard model. That is intentional: the scalable lane is meant to answer a different question, namely whether larger effective training sets, heavier augmentation, and full-data retraining in a primal approximation regime can recover or exceed the dense-kernel advantage.
+
+The corresponding configs are:
+
+- `configs/experiments/rff_hog_scat_cov.yaml`
+- `configs/experiments/rff_hog_scat_cov_ckn.yaml`
+
+## 16. Late Fusion And Objective Variants
+
+The repository now also includes a true late-fusion baseline over the four strongest feature families. Instead of concatenating HOG, scattering, covariance, and CKN features before a single polynomial kernel, the late-fusion kernel computes four separate polynomial kernels, cosine-normalizes each one exactly, and then combines them with non-negative weights.
+
+This is exposed via:
+
+- `configs/experiments/late_fusion_hog_scat_cov_ckn.yaml`
+
+To test whether the current one-vs-rest objective is part of the remaining gap, the same late-fusion kernel is also available with a one-vs-one ridge classifier:
+
+- `configs/experiments/late_fusion_hog_scat_cov_ckn_ovo.yaml`
+
+This provides a lower-risk multiclass alternative before attempting a more complex joint multiclass objective.
+
+The MKL path was also tightened so test-time normalization can use exact self-kernels when available rather than a train-side-only approximation.
+
+## 17. ZCA As An Explicit Experimental Branch
+
+ZCA whitening remains available, but it is now treated as an explicit branch rather than an assumed preprocessing improvement.
+
+It is only exposed through the dedicated experimental config:
+
+- `configs/experiments/rff_raw_zca.yaml`
+
+This design is deliberate. ZCA can be reasonable for raw-pixel or raw-RFF baselines, but it should not be inserted blindly ahead of HOG, scattering, covariance, or CKN pipelines, because those representations rely on natural image statistics that whitening can distort.

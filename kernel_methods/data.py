@@ -137,6 +137,70 @@ def augment_color_jitter(
     )
 
 
+def apply_augmentations(
+    X: np.ndarray,
+    y: np.ndarray,
+    augmentation_config: dict | None = None,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Apply a shared augmentation policy used by evaluation and submission.
+
+    Supported config structure:
+        {
+            "flips": bool,
+            "crops": bool | {"enabled": bool, "n_crops": int, "crop_size": int},
+            "jitter": bool | {"enabled": bool, "brightness": float, "contrast": float},
+        }
+    """
+    config = dict(augmentation_config or {})
+    steps: list[str] = []
+
+    if config.get("flips", False):
+        X, y = augment_with_flips(X, y)
+        steps.append("horizontal flips")
+
+    crops = config.get("crops", False)
+    if isinstance(crops, dict):
+        crop_enabled = crops.get("enabled", True)
+        crop_kwargs = {
+            "n_crops": crops.get("n_crops", 3),
+            "crop_size": crops.get("crop_size", 28),
+            "image_shape": crops.get("image_shape", (3, 32, 32)),
+            "seed": crops.get("seed", seed),
+        }
+    else:
+        crop_enabled = bool(crops)
+        crop_kwargs = {"n_crops": 3, "crop_size": 28, "seed": seed}
+
+    if crop_enabled:
+        X, y = augment_with_crops(X, y, **crop_kwargs)
+        steps.append(
+            f"random crops (n_crops={crop_kwargs['n_crops']}, crop_size={crop_kwargs['crop_size']})"
+        )
+
+    jitter = config.get("jitter", False)
+    if isinstance(jitter, dict):
+        jitter_enabled = jitter.get("enabled", True)
+        jitter_kwargs = {
+            "brightness": jitter.get("brightness", 0.15),
+            "contrast": jitter.get("contrast", 0.15),
+            "image_shape": jitter.get("image_shape", (3, 32, 32)),
+            "seed": jitter.get("seed", seed),
+        }
+    else:
+        jitter_enabled = bool(jitter)
+        jitter_kwargs = {"brightness": 0.15, "contrast": 0.15, "seed": seed}
+
+    if jitter_enabled:
+        X, y = augment_color_jitter(X, y, **jitter_kwargs)
+        steps.append(
+            "color jitter "
+            f"(brightness={jitter_kwargs['brightness']}, contrast={jitter_kwargs['contrast']})"
+        )
+
+    return X, y, steps
+
+
 class ZCAWhitening:
     """ZCA (Zero-phase Component Analysis) whitening transform.
 
