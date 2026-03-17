@@ -259,7 +259,47 @@ This provides a lower-risk multiclass alternative before attempting a more compl
 
 The MKL path was also tightened so test-time normalization can use exact self-kernels when available rather than a train-side-only approximation.
 
-## 17. ZCA As An Explicit Experimental Branch
+## 18. Mixup Virtual Sample Generation
+
+To further exploit the finite training set, the repository now supports **Mixup** augmentation — a form of virtual sample generation that creates new training points by linearly interpolating between pairs of existing images:
+
+$$x_\text{mix} = \lambda x_i + (1 - \lambda) x_j, \quad \lambda \sim \text{Beta}(\alpha, \alpha)$$
+
+Because the downstream kernel classifiers use one-hot integer labels rather than soft targets, a **hard-label** strategy is applied: the mixed image inherits the label of the dominant image (the one with weight $\lambda \geq 0.5$).
+
+**Why Mixup helps kernel methods:**
+
+- It acts as a data-dependent regularizer: mixed images lie strictly *between* training points, encouraging smoother decision boundaries in the RKHS.
+- Small $\alpha$ values (e.g. $0.1$–$0.2$) produce weights concentrated near 0 or 1, so the virtual samples remain close to real data distributions.
+- The augmented dataset size scales linearly with `n_mixes`, allowing a controlled compute vs. regularization trade-off.
+
+**Implementation:** `augment_with_mixup(X, y, n_mixes, alpha, seed)` in `data.py`. Fully integrated into the shared `apply_augmentations` policy:
+
+```yaml
+augmentation:
+  flips: true
+  mixup:
+    enabled: true
+    n_mixes: 1
+    alpha: 0.2
+```
+
+Dedicated configs:
+
+- `configs/experiments/hog_scat_j3_ckn_cov_mixup.yaml` — best model with Mixup (flips + Mixup)
+- `configs/experiments/hog_scat_j3_ckn_cov_fullaugs.yaml` — best model with all augmentations (flips + crops + jitter)
+
+## 19. k-Fold Cross-Validation for MKL
+
+The `run_kfold_experiment` path in `evaluate.py` previously only supported standard kernel classifiers. It now also handles `MKLRidgeClassifier` correctly: per-fold individual Gram matrices are computed via `compute_individual_grams`, the MKL classifier is fitted on those matrices, and test-time predictions use `predict_from_grams`. This brings MKL into the same k-fold evaluation harness as all other classifiers:
+
+```bash
+python -m scripts.evaluate \
+    --config configs/experiments/mkl_hogckn_scat.yaml \
+    --kfold 5
+```
+
+## 20. ZCA As An Explicit Experimental Branch
 
 ZCA whitening remains available, but it is now treated as an explicit branch rather than an assumed preprocessing improvement.
 

@@ -24,7 +24,11 @@ All experiments use 80/20 split, horizontal flip augmentation (8000 train / 1000
 | 03-10 | RFF HOG+Scat+Cov                 | σ=2/5/10, 2048 feat, J=2                     | 0.365     | —         | Scalable lane far below dense kernels                  |
 | 03-10 | RFF HOG+Scat+Cov+CKN             | σ=2/5, 1024 feat, J=2                        | 0.319     | —         | Adding CKN worsened the approximate lane               |
 | 03-10 | RFF Raw Pixels + ZCA             | σ=2/5/10, 2048 feat                          | 0.095     | —         | Experimental branch is non-viable                      |
+| 03-17 | HOG+Scat+Cov+CKN2 + fullaugs     | flips+crops(n=2,sz=28)+jitter(b=0.15,c=0.15) | pending   | —         | Planned: `hog_scat_j3_ckn_cov_fullaugs.yaml`           |
+| 03-17 | HOG+Scat+Cov+CKN2 + Mixup        | flips+mixup(n=1,α=0.2)                       | pending   | —         | Planned: `hog_scat_j3_ckn_cov_mixup.yaml`             |
 
 Best config: `configs/experiments/hog_scat_j3_ckn_cov_concat.yaml`
+
+New augmentation configs: `hog_scat_j3_ckn_cov_fullaugs.yaml` (flips+crops+jitter) and `hog_scat_j3_ckn_cov_mixup.yaml` (flips+Mixup).
 
 Detailed sweep tables, cache bug analysis, and negative results: see `docs/detailed_findings.md`.

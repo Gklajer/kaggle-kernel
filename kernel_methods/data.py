@@ -137,6 +137,56 @@ def augment_color_jitter(
     )
 
 
+def augment_with_mixup(
+    X: np.ndarray,
+    y: np.ndarray,
+    n_mixes: int = 1,
+    alpha: float = 0.2,
+    seed: int = 42,
+) -> tuple:
+    """Augments the dataset with Mixup virtual samples.
+
+    For each original image, generates ``n_mixes`` virtual images by linearly
+    interpolating between it and a random partner image drawn from the same
+    dataset.  Mixing weights λ are sampled from Beta(alpha, alpha):
+
+        x_mix = λ * x_i + (1 - λ) * x_j
+        y_mix = y_i  if λ >= 0.5  else  y_j   (hard-label assignment)
+
+    Hard-label assignment is chosen because the downstream kernel classifiers
+    use one-hot / multi-class encodings rather than soft targets.
+
+    Args:
+        X: Feature matrix (n_samples, n_features)
+        y: Integer label array (n_samples,)
+        n_mixes: Number of mixed virtual samples generated per original image
+        alpha: Beta distribution concentration parameter.  Smaller values
+            (e.g. 0.1–0.2) produce weights close to 0 or 1, keeping virtual
+            samples near the originals.  Larger values (0.4–1.0) produce
+            more evenly blended mixtures.
+        seed: Random seed for reproducibility
+
+    Returns:
+        (X_aug, y_aug): concatenated original + virtual samples with
+            (1 + n_mixes) * n_samples rows
+    """
+    rng = np.random.RandomState(seed)
+    N = X.shape[0]
+
+    all_X = [X]
+    all_y = [y]
+
+    for _ in range(n_mixes):
+        lam = rng.beta(alpha, alpha, size=N)
+        partner_idx = rng.randint(0, N, size=N)
+        mixed_X = lam[:, None] * X + (1.0 - lam[:, None]) * X[partner_idx]
+        mixed_y = np.where(lam >= 0.5, y, y[partner_idx])
+        all_X.append(mixed_X)
+        all_y.append(mixed_y)
+
+    return np.concatenate(all_X, axis=0), np.concatenate(all_y, axis=0)
+
+
 def apply_augmentations(
     X: np.ndarray,
     y: np.ndarray,
@@ -150,6 +200,7 @@ def apply_augmentations(
             "flips": bool,
             "crops": bool | {"enabled": bool, "n_crops": int, "crop_size": int},
             "jitter": bool | {"enabled": bool, "brightness": float, "contrast": float},
+            "mixup": bool | {"enabled": bool, "n_mixes": int, "alpha": float},
         }
     """
     config = dict(augmentation_config or {})
@@ -196,6 +247,24 @@ def apply_augmentations(
         steps.append(
             "color jitter "
             f"(brightness={jitter_kwargs['brightness']}, contrast={jitter_kwargs['contrast']})"
+        )
+
+    mixup = config.get("mixup", False)
+    if isinstance(mixup, dict):
+        mixup_enabled = mixup.get("enabled", True)
+        mixup_kwargs = {
+            "n_mixes": mixup.get("n_mixes", 1),
+            "alpha": mixup.get("alpha", 0.2),
+            "seed": mixup.get("seed", seed),
+        }
+    else:
+        mixup_enabled = bool(mixup)
+        mixup_kwargs = {"n_mixes": 1, "alpha": 0.2, "seed": seed}
+
+    if mixup_enabled:
+        X, y = augment_with_mixup(X, y, **mixup_kwargs)
+        steps.append(
+            f"mixup (n_mixes={mixup_kwargs['n_mixes']}, alpha={mixup_kwargs['alpha']})"
         )
 
     return X, y, steps

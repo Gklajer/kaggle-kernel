@@ -87,6 +87,7 @@ def _normalize_augmentation_config(config: Optional[Dict[str, Any]]) -> Dict[str
     normalized.setdefault("flips", False)
     normalized["crops"] = _normalize_aug_section(normalized.get("crops", False))
     normalized["jitter"] = _normalize_aug_section(normalized.get("jitter", False))
+    normalized["mixup"] = _normalize_aug_section(normalized.get("mixup", False))
     return normalized
 
 

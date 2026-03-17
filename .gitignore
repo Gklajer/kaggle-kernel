@@ -1,6 +1,10 @@
-data/*.csv
+data/*
+!data/.gitkeep
 Yte*.csv
 *.zip
+
+logs/*
+!logs/.gitkeep
 
 .DS_Store
 .vscode/

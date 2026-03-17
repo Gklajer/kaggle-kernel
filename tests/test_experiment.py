@@ -43,6 +43,23 @@ def test_resolve_shared_augmentation_config_rejects_mixed_experiments():
         resolve_shared_augmentation_config(experiments)
 
 
+def test_resolve_shared_augmentation_config_mixup_propagated():
+    """Mixup settings defined in experiment YAML should be propagated."""
+    experiments = [
+        {
+            "augmentation": {
+                "flips": True,
+                "mixup": {"enabled": True, "n_mixes": 2, "alpha": 0.3},
+            }
+        }
+    ]
+    resolved = resolve_shared_augmentation_config(experiments)
+    assert resolved["flips"] is True
+    assert isinstance(resolved["mixup"], dict)
+    assert resolved["mixup"]["n_mixes"] == 2
+    assert resolved["mixup"]["alpha"] == 0.3
+
+
 def test_experiment_runner_full_data_prediction_export(tmp_path):
     """Full-data mode should write a Kaggle-style prediction file."""
     X_train = np.zeros((4, 3072))
@@ -82,3 +99,38 @@ def test_experiment_runner_full_data_prediction_export(tmp_path):
     assert lines[0] == "Id,Prediction"
     assert lines[1].startswith("1,")
     assert lines[2].startswith("2,")
+
+
+def test_experiment_runner_kfold_with_mixup_augmentation(tmp_path):
+    """k-fold CV with mixup augmentation should run without errors."""
+    X_train = np.zeros((10, 3072))
+    X_train[:5, 0] = 2.0
+    X_train[5:, 0] = -2.0
+    y_train = np.array([1, 1, 1, 1, 1, 0, 0, 0, 0, 0])
+
+    train_x = tmp_path / "Xtr.csv"
+    train_y = tmp_path / "Ytr.csv"
+
+    np.savetxt(train_x, X_train, delimiter=",")
+    with open(train_y, "w") as handle:
+        handle.write("Id,Prediction\n")
+        for index, label in enumerate(y_train, start=1):
+            handle.write(f"{index},{label}\n")
+
+    from kernel_methods.kernels import linear_kernel
+    from kernel_methods.classifiers import KernelRidgeClassifier
+
+    runner = ExperimentRunner(
+        data_path_X=str(train_x),
+        data_path_Y=str(train_y),
+        augmentation_config={"mixup": {"enabled": True, "n_mixes": 1, "alpha": 0.2}},
+    )
+    runner.load_and_split_data()
+    acc = runner.run_kfold_experiment(
+        name="test kfold mixup",
+        kernel_func=linear_kernel,
+        kwargs={"lambda_reg": 1e-3},
+        classifier_cls=KernelRidgeClassifier,
+        k=2,
+    )
+    assert 0.0 <= acc <= 1.0

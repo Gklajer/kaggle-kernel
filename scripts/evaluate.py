@@ -1,6 +1,14 @@
 import argparse
 import sys
+import os
+import json
+import datetime
 from typing import Any, Callable, Dict, List
+
+try:
+    import requests
+except ImportError:
+    requests = None
 
 import numpy as np
 import pandas as pd
@@ -44,6 +52,30 @@ class ExperimentRunner:
         self.X_full = None
         self.y_full = None
         self.results = {}
+
+    def _log_and_notify(self, name: str, acc: float) -> None:
+        """Logs the experiment result locally and optionally sends it to a Discord webhook."""
+        # 1. Local JSONL logging
+        log_entry = {
+            "timestamp": datetime.datetime.now().isoformat(),
+            "experiment": name,
+            "validation_accuracy": acc,
+            "augmentation_config": self.augmentation_config,
+        }
+        os.makedirs("logs", exist_ok=True)
+        with open("logs/results.jsonl", "a") as f:
+            f.write(json.dumps(log_entry) + "\n")
+        
+        # 2. Discord Webhook
+        discord_url = os.environ.get("DISCORD_WEBHOOK_URL")
+        if discord_url and requests:
+            try:
+                payload = {
+                    "content": f"🚀 **Experiment Completed!**\n**Config**: `{name}`\n**Accuracy**: `{acc:.4f}`\n**Augmentations**: `{self.augmentation_config}`"
+                }
+                requests.post(discord_url, json=payload, timeout=5)
+            except Exception as e:
+                print(f"Warning: Failed to send Discord webhook: {e}")
 
     def load_full_data(self) -> None:
         """Load the full training data and apply the shared augmentation policy."""
@@ -145,6 +177,7 @@ class ExperimentRunner:
         print(f"{name} Local Validation Accuracy: {acc:.4f}")
 
         self.results[name] = acc
+        self._log_and_notify(name, acc)
         return acc
 
     def _run_mkl_experiment(self, name: str, kwargs: Dict[str, Any]) -> float:
@@ -178,6 +211,7 @@ class ExperimentRunner:
         print(f"{name} Local Validation Accuracy: {acc:.4f}")
 
         self.results[name] = acc
+        self._log_and_notify(name, acc)
         return acc
 
     def train_full_and_predict(
@@ -270,12 +304,25 @@ class ExperimentRunner:
                 seed=self.seed,
             )
 
-            if kernel_func is not None:
-                clf = classifier_cls(kernel_func=kernel_func, **kwargs)
+            if classifier_cls is MKLRidgeClassifier:
+                from kernel_methods.kernels import compute_individual_grams
+
+                mkl_kwargs, gram_kwargs = self._split_mkl_kwargs(kwargs)
+                K_train_list = compute_individual_grams(X_tr, X_tr, **gram_kwargs)
+                clf = MKLRidgeClassifier(**mkl_kwargs)
+                clf.fit(K_train_list, y_tr)
+                K_test_list = compute_individual_grams(X_va, X_tr, **gram_kwargs)
+                K_test_self_list = compute_individual_grams(X_va, X_va, **gram_kwargs)
+                preds = clf.predict_from_grams(K_test_list, K_test_self_list)
             else:
-                clf = classifier_cls(**kwargs)
-            clf.fit(X_tr, y_tr)
-            acc = np.mean(clf.predict(X_va) == y_va)
+                if kernel_func is not None:
+                    clf = classifier_cls(kernel_func=kernel_func, **kwargs)
+                else:
+                    clf = classifier_cls(**kwargs)
+                clf.fit(X_tr, y_tr)
+                preds = clf.predict(X_va)
+
+            acc = np.mean(preds == y_va)
             fold_accs.append(acc)
             print(f"  Fold {fold + 1}/{k}: {acc:.4f}")
 
