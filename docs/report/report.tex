@@ -1,0 +1,110 @@
+\documentclass[11pt, a4paper]{article}
+\usepackage[margin=0.6in]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{float}
+
+\titlespacing*{\section}{0pt}{1.5ex plus .5ex minus .2ex}{0.8ex plus .2ex}
+\titlespacing*{\subsection}{0pt}{1ex plus .5ex minus .2ex}{0.5ex plus .2ex}
+\setlength{\textfloatsep}{7pt plus 1pt minus 2pt}
+\setlength{\floatsep}{6pt plus 1pt minus 2pt}
+\setlength{\intextsep}{6pt plus 1pt minus 2pt}
+
+\title{\vspace{-4em}\textbf{Kernel Methods for Image Classification: Final Report}\vspace{-1em}}
+\author{
+    \textbf{Team:} Gklajer \\
+    \textbf{Members:} Gklajer
+}
+\date{\vspace{-1em}March 2026\vspace{-2em}}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+This report outlines my approach to the 10-class dataset image classification challenge using exclusively kernel-based methods. Starting from global metrics that suffered from the dimensionality curse, my methodology evolved to build multi-feature local representations. My final and strongest model uses a One-Vs-Rest Kernel Ridge Regression upon a concatenated polynomial kernel uniting engineered and Nystr\"om-learned localized features. This architecture achieved \textbf{70.1\% local validation accuracy} and \textbf{69.4\% on the public Kaggle leaderboard}.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.58\textwidth]{images/samples.pdf}
+    \vspace{-1.0em}
+    \caption{One sample per class from the pre-processed training matrix.}
+    \label{fig:samples}
+\end{figure}
+
+\section{Methodology \& Feature Representations}
+
+My baseline experiments mapped flattened 3072-dimensional pixel vectors directly into Linear and RBF Gaussian kernels, yielding poor accuracies (15.8\% and 8.4\%, respectively) because high-dimensional distances negated spatial structures. To circumvent this, I extracted explicit translation- and contrast-invariant features before applying global kernels.
+
+\subsection{Color HOG (Histogram of Oriented Gradients)}
+I computed gradient magnitudes and orientations via central differences. Instead of converting to grayscale, I maintained per-channel HOG features to preserve color gradients. I divided images into spatial cells, accumulating gradient magnitudes into orientation bins. A polynomial kernel of degree 5 directly on L2-normalized HOG features raised my baseline to \textbf{56.4\%}.
+
+\subsection{Convolutional Kernel Networks (CKN)}
+I implemented a 2-layer CKN using Nystr\"om approximations. By extracting overlapping RGB patches and projecting them through a Nystr\"om map learned from a reference anchor bank (followed by spatial average pooling), I introduced learned localized invariances. While standalone CKN peaked at 54.0\%, it proved highly orthogonal and complementary to HOG gradients.
+
+\subsection{Wavelet Scattering Transform \& Covariance Descriptors}
+To integrate multi-scale oscillatory stability, I utilized a Gabor wavelet scattering transform consisting of cascaded modulus operators up to scale $J=3$. Additionally, I computed local $8\times 8$ covariance matrices per spatial cell over pixel intensities and gradients. Taking the flattened upper triangles gave me robust second-order texture statistics.
+
+\section{Kernel Fusion \& Model Architecture}
+
+My most substantial breakthrough came from concatenating the four orthogonal families (Color HOG, CKN, Scattering $J=3$, Covariance) prior to computing the global polynomial kernel.
+
+\textbf{Quad Feature Concatenation:} Let $h(x), c(x), s(x), v(x)$ be the L2-normalized features for HOG, CKN, Scattering, and Covariance. I concatenated them as follows:
+\begin{equation}
+f(x) = [w_{\text{hog}} h(x) ; w_{\text{scat}} s(x) ; w_{\text{cov}} v(x) ; w_{\text{ckn}} c(x)]
+\end{equation}
+\begin{equation}
+K_{\text{concat}}(x, x') = (f(x)^T f(x') + c_0)^d
+\end{equation}
+By sweeping, I found $w_{\text{hog}}=0.05, w_{\text{scat}}=0.08, w_{\text{cov}}=0.05$ with $d=3$ and $c_0=1.0$ optimal. For CKN, I used Nystr\"om dictionaries of size 256 (layer 1) and 512 (layer 2). Feature-level concatenation systematically outperformed pure multiple kernel learning (MKL), as polynomial interaction on the concatenated vector explicitly models cross-feature dependencies.
+
+\textbf{Classification Protocol:} I used One-Vs-Rest Kernel Ridge Regression, solving the exact linear system $\alpha = (K + \lambda n I)^{-1}Y$ with $\lambda=10^{-5}$ for the final model. This proved mathematically stabler and more optimal than Kernel SVMs. I stabilized all base matrices via Cosine Kernel Normalization $\tilde{K}(x, x') = K(x, x') / \sqrt{K(x,x) K(x',x')}$.
+
+\section{Experiments \& Results}
+Experiments used a deterministic 80/20 holdout split (seed 42) for model selection and leaderboard-facing decisions. I used $k$-fold cross-validation as a secondary robustness check on shortlisted candidates, not as a nested optimization loop. Extensive data augmentation was beneficial; simple horizontal flips directly expanded the invariant manifold, granting over a 3\% performance boost.
+
+\begin{table}[H]
+\centering
+\caption{Submissions and Significant Intermediary Milestones}
+\label{tab:results}
+\vspace{0.2em}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Method} & \textbf{Local} & \textbf{Kaggle} & \textbf{Insight} \\ \midrule
+RBF baseline & 8.4\% & --- & Fails in high-dimensional distance concentration. \\
+Linear baseline & 15.8\% & --- & Raw-pixel kernels are non-competitive. \\
+Patch polynomial (initial) & 28.9\% & 13.6\% & Large local/public gap exposed transfer issues. \\
+Patch polynomial (scaling fix) & 28.9\% & 28.2\% & Fix restored expected transfer behavior. \\
+Color HOG polynomial & 56.4\% & 56.1\% & First robust representation-level jump. \\
+Color HOG + flips & 58.9\% & --- & Label-preserving augmentation gave immediate uplift. \\
+HOG+CKN concat & 63.2\% & 61.5\% & Learned local prototypes complement HOG gradients. \\
+HOG+Scat+CKN2 ($J=2$) & 67.0\% & --- & Cross-family interactions improve stability. \\
+HOG+Scat+Cov+CKN2 ($J=2$) & 68.0\% & --- & Covariance adds second-order texture cues. \\
+HOG+Scat($J=3$)+CKN2 & 68.0\% & --- & Increasing $J$ helps until a plateau. \\
+Late fusion (kernel-level) & 69.8\% & --- & Strong, but below feature concatenation. \\
+HOG+Scat($J=3$)+Cov+CKN2 & 70.1\% & 69.4\% & Best architecture across local and Kaggle. \\
+Refactored HOG+Scat+Cov+CKN & 70.1\% & 69.4\% & Best score reproduced after refactor. \\ \bottomrule
+\end{tabular}
+}
+\end{table}
+
+\section{Key Findings \& Insights}
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.74\textwidth]{images/features_overview.pdf}
+    \vspace{-1.0em}
+    \caption{Feature overview on one sample (input, HOG, scattering, covariance, CKN, and family norms), showing complementary cues before fusion.}
+    \label{fig:features_overview}
+\end{figure}
+
+The most important lesson was that representation engineering dominated kernel selection: moving from raw pixels to local structured features changed the regime from non-competitive to top leaderboard performance. A second lesson was that balanced complementary invariances worked better than over-scaling a single component; HOG, scattering, covariance, and CKN each contributed a distinct signal. Finally, the local-public gap stayed small for strong systems (70.1\% vs 69.4\%), indicating limited overfitting and good split alignment.
+
+\section{Conclusion}
+Scaling Kernel Methods effectively requires breaking the curse of dimensionality via strong spatial priors. Integrating my handcrafted distributions (HOG), structural wavelets (Scattering), cross-correlations (Covariance), and Nystr\"om geometries (CKN) yielded a robust RKHS without neural gradient descent.
+
+\end{document}
